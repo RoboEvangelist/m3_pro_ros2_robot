@@ -1,0 +1,222 @@
+# Gemma 4 Robot — Local Multimodal Vision + Voice (ROSMASTER M3 PRO)
+
+Scripts and helpers for running a robot that can **see through its camera, reason
+about what it sees with Gemma 4, and answer out loud** — running entirely on
+hardware you own, on your own local network.
+
+A Jetson (the robot's onboard computer) captures camera frames and plays speech;
+a separate model-server computer on the same LAN runs the Gemma 4
+vision-language model. Nothing leaves your router.
+
+---
+
+## Why this design: fully local, fully private
+
+This system is deliberately built so that **no images, no voice, and no text ever
+leave the local network**. There is no cloud API, no external inference service,
+and no third-party account in the data path.
+
+- **No external servers.** Gemma 4 runs on the model-server computer via
+  [llama.cpp](https://github.com/ggml-org/llama.cpp); speech is synthesized on the
+  Jetson with [Piper](https://github.com/OHF-Voice/piper1-gpl). Both are local
+  processes.
+- **Your data stays yours.** Camera images, the questions you ask, the model's
+  text answers, and the synthesized audio are all processed and discarded
+  on-device. None of it is uploaded, logged to a cloud, or used to train anyone's
+  model.
+- **Network boundary.** The only traffic is between the Jetson and the
+  model-server computer, both on your LAN (and loopback within each machine). The
+  single exception is a one-time **model download** from Hugging Face when you
+  first fetch the weights (see below) — that transfers model files *to* you and
+  sends none of your data out. After the model is cached you can run completely
+  offline.
+
+Gemma 4 was chosen because it is an open-weights, multimodal (vision + text)
+model small enough to run locally on a single workstation while still describing
+scenes well — making private, on-premises robot vision practical without a
+datacenter.
+
+> Privacy note: the model servers bind to the LAN so the Jetson can reach the
+> model-server computer. They have **no authentication** — keep them on a trusted
+> home network and do not port-forward them to the public internet.
+
+---
+
+## Architecture
+
+```
+┌──────────────────── Model-server computer (on your LAN) ──────────────────────┐
+│  start-gemma.sh  →  llama-server  (Gemma 4 12B, port 8080, multimodal)         │
+└────────────────────────────────────────────────────────────────────────────────┘
+                                  ▲  http://$GEMMA_HOST:8080   (LAN only)
+                                  │
+┌─────────────────────────────────── Jetson ────────────────────────────────────┐
+│  see_and_speak.py / see_and_speak_service.py                                   │
+│     camera → Gemma 4 (describe) → Piper (TTS) → speaker                         │
+│  gemma_http_proxy.py   (listen :18080 → target $GEMMA_HOST:8080)  [ROS path]   │
+│  micro_ros_agent       (serial /dev/myserial — motors/arm bridge)              │
+│  largemodel stack      (model_service + action_service + camera)               │
+│  Dify (Docker stack)   (local low-code LLM orchestration — all on-device)      │
+│  ROS_DOMAIN_ID = 30                                                             │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+`$GEMMA_HOST` is the model-server computer's LAN IP or hostname. The code defaults
+to `127.0.0.1` (loopback); you set the real address at runtime — it is never
+committed to this repo.
+
+---
+
+## Prerequisites
+
+**On the model-server computer:**
+- A machine capable of running `llama.cpp` with GPU acceleration
+  (≥ 16 GB memory recommended for the 12B model; tested with 64 GB).
+- `llama.cpp` with `llama-server` on `PATH` (a GPU-accelerated build). See the
+  [llama.cpp build docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
+
+**On the Jetson (robot):**
+- JetPack 6.x (L4T r36), Python 3.10.
+- `python3 -m pip install opencv-python piper-tts onnxruntime`
+- A UVC camera at `/dev/video0` and a working PulseAudio output (`paplay`).
+- Piper voice models downloaded locally (see "File locations").
+
+---
+
+## Download the model
+
+The Gemma 4 GGUF weights are fetched from Hugging Face. `llama-server` can
+download and cache them automatically the first time it starts (this is what
+`start-gemma.sh` does):
+
+```bash
+# Auto-download + cache on first run (default in start-gemma.sh):
+llama-server -hf ggml-org/gemma-4-12B-it-GGUF:Q4_K_M --alias local-gemma \
+  --host 0.0.0.0 --port 8080 -c 32768 --n-gpu-layers -1 --reasoning off
+```
+
+The model (incl. the multimodal `mmproj` projector) is cached under
+`~/.cache/huggingface/hub/`. After the first download you can run **fully
+offline** by either setting `HF_HUB_OFFLINE=1`, or pointing `llama-server` at the
+cached files directly with `--model <path-to>.gguf --mmproj <path-to-mmproj>.gguf`.
+
+Download the Piper voices separately (one `.onnx` + matching `.onnx.json` per
+voice) from the [Piper voices repo](https://huggingface.co/rhasspy/piper-voices)
+and place them as shown below.
+
+---
+
+## File locations
+
+| Thing | Location (default) |
+|-------|--------------------|
+| Gemma 4 GGUF + mmproj | `~/.cache/huggingface/hub/` (model-server computer) |
+| Piper voices | `/home/jetson/MODELS/tts/<lang>/<voice>.onnx` (+ `.onnx.json`) |
+| Captured frame (scratch) | `/tmp/*.png` |
+| Synthesized audio (scratch) | `/tmp/*.wav` |
+| Dify stack | `/home/jetson/dify` (Docker Compose) |
+
+Audio and frame files live in `/tmp` and are intentionally **not** committed.
+
+---
+
+## Running the local programs
+
+### 1. Model-server computer — start Gemma 4 (llama.cpp)
+```bash
+./start-gemma.sh           # launches llama-server on :8080 (foreground)
+
+# verify it is up (in another terminal):
+curl -s http://127.0.0.1:8080/v1/models | head -c 200
+```
+
+### 2. See and speak (one-shot)
+Runs on the Jetson. Captures a frame, asks Gemma 4, speaks the answer with Piper:
+```bash
+# point at the model-server computer running Gemma:
+export GEMMA_API_URL=http://<local-computer-lan-ip>:8080
+
+python3 see_and_speak.py                       # describe what it sees (English)
+python3 see_and_speak.py --lang es             # answer in Spanish
+python3 see_and_speak.py --prompt "How many adults do you see?"
+python3 see_and_speak.py --no-speak            # print only, no audio
+```
+
+### 3. See and speak (persistent service — faster)
+Keeps the camera open and the Piper voices loaded so each request skips ~7s of
+cold-start. Binds to **loopback only** (no auth — keep it that way).
+```bash
+export GEMMA_API_URL=http://<local-computer-lan-ip>:8080
+python3 see_and_speak_service.py --port 8770 &
+
+# trigger:
+curl -s 'http://127.0.0.1:8770/seeandspeak?lang=en'
+curl -s 'http://127.0.0.1:8770/seeandspeak?prompt=What+is+on+the+TV%3F'
+curl -s 'http://127.0.0.1:8770/health'
+```
+
+### 4. Benchmarks (optional)
+```bash
+python3 bench_pipeline.py --runs 3        # per-stage timing of the pipeline
+python3 bench_describe_compare.py         # compare two llama-server endpoints
+```
+
+### 5. Dify (local LLM orchestration)
+Dify runs **locally on the Jetson** as a Docker Compose stack
+(`dify-api`, `dify-worker`, `dify-plugin-daemon`, `dify-web`, `dify-sandbox`).
+It is part of the on-device setup — no Dify cloud is used.
+```bash
+# on the Jetson:
+cd /home/jetson/dify && docker compose ps      # check status
+# web UI is served locally by the dify-web container
+```
+
+---
+
+## Full robot bring-up (ROS path)
+
+`run_gemma_robot.sh` (Jetson) starts the HTTP proxy + micro-ROS agent + the
+`largemodel` launch. Set the model-server address first:
+
+```bash
+export GEMMA_HOST=<local-computer-lan-ip>
+./run_gemma_robot.sh
+```
+
+> It **force-kills the `largemodel` nodes** at the top, so only run it when you
+> want a clean relaunch of the AI stack.
+
+### Check-before-launch (Jetson)
+Several pieces autostart at boot. Check what's already alive before starting
+anything (avoids duplicate ROS nodes / DDS conflicts):
+```bash
+export ROS_DOMAIN_ID=30
+source /opt/ros/humble/setup.bash
+source ~/M3Pro_ws/install/setup.bash
+
+pgrep -af micro_ros_agent  || echo "micro-ROS NOT running"
+pgrep -af gemma_http_proxy.py || echo "proxy NOT running"
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:18080/v1/models
+pgrep -af "model_service|action_service" || echo "largemodel NOT running"
+ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
+```
+
+---
+
+## Files in this repo
+
+| File | Where it runs | Purpose |
+|------|---------------|---------|
+| `start-gemma.sh` | model server | Launch Gemma 4 12B (llama-server :8080) |
+| `see_and_speak.py` | Jetson | One-shot: camera → Gemma 4 → Piper → speaker |
+| `see_and_speak_service.py` | Jetson | Persistent service (camera + voices stay resident) |
+| `bench_pipeline.py` | Jetson | Per-stage latency benchmark |
+| `bench_describe_compare.py` | model server | Compare two model endpoints on one image |
+| `run_gemma_robot.sh` | Jetson | Full robot bring-up (proxy + micro-ROS + largemodel) |
+
+### Reference-only overlay (not required to run)
+`activate.py`, `gemma4_interface.py`, `patch_model_service.py`,
+`launch_gemma4.py`, `preflight.py`, `test_gemma4_vision.py`, `install.sh` were an
+earlier overlay experiment. The robot's installed code already passes the camera
+image to Gemma 4 correctly, so these are kept for reference only and should not
+be deployed over working code.

@@ -1,0 +1,41 @@
+# ── Synthesized audio / scratch ─────────────────────────────────────────────
+*.wav
+*.mp3
+*.ogg
+
+# ── Captured camera frames / images (may contain private scenes) ────────────
+*.png
+*.jpg
+*.jpeg
+*.bmp
+
+# ── Model weights (never commit — download separately, see README) ──────────
+*.gguf
+*.onnx
+*.onnx.json
+*.bin
+*.safetensors
+*.pt
+
+# ── User-written prompts & runtime logs ─────────────────────────────────────
+prompts/
+*.prompt
+*.log
+
+# ── Python ──────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# ── Secrets / local config ──────────────────────────────────────────────────
+.env
+*.local
+
+# ── OS / editor cruft ────────────────────────────────────────────────────────
+.DS_Store
+*.swp
+.idea/
+.vscode/
