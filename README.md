@@ -1,10 +1,10 @@
-# Gemma 4 Robot — Local Multimodal Vision + Voice (ROSMASTER M3 PRO)
+# Gemma 4 Robot — Local Multimodal Vision + Voice (Yahboom ROSMASTER M3 PRO ROS2)
 
 Scripts and helpers for running a robot that can **see through its camera, reason
 about what it sees with Gemma 4, and answer out loud** — running entirely on
 hardware you own, on your own local network.
 
-A Jetson (the robot's onboard computer) captures camera frames and plays speech;
+A Jetson NX 16GB (the robot's onboard computer) captures camera frames and plays speech;
 a separate model-server computer on the same LAN runs the Gemma 4
 vision-language model. Nothing leaves your router.
 
@@ -50,7 +50,7 @@ datacenter.
 └────────────────────────────────────────────────────────────────────────────────┘
                                   ▲  http://$GEMMA_HOST:8080   (LAN only)
                                   │
-┌─────────────────────────────────── Jetson ────────────────────────────────────┐
+┌─────────────────────────────────── Jetson NX 16GB M3 Pro ────────────────────────────────────┐
 │  see_and_speak.py / see_and_speak_service.py                                   │
 │     camera → Gemma 4 (describe) → Piper (TTS) → speaker                         │
 │  gemma_http_proxy.py   (listen :18080 → target $GEMMA_HOST:8080)  [ROS path]   │
@@ -75,9 +75,9 @@ committed to this repo.
 - `llama.cpp` with `llama-server` on `PATH` (a GPU-accelerated build). See the
   [llama.cpp build docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
 
-**On the Jetson (robot):**
+**On the Jetson NX (robot):**
 - JetPack 6.x (L4T r36), Python 3.10.
-- `python3 -m pip install opencv-python piper-tts onnxruntime`
+- Piper, opencv, onnxruntime comes with the yahboom M3 Pro ROS2 robot already
 - A UVC camera at `/dev/video0` and a working PulseAudio output (`paplay`).
 - Piper voice models downloaded locally (see "File locations").
 
