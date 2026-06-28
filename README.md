@@ -8,6 +8,8 @@ A Jetson NX 16GB (the robot's onboard computer) captures camera frames and plays
 a separate model-server computer on the same LAN runs the Gemma 4
 vision-language model. Nothing leaves your router.
 
+https://www.yahboom.net/study/ROSMASTER-M3PRO
+
 ---
 
 ## Why this design: fully local, fully private
