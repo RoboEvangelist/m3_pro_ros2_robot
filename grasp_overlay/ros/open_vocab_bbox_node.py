@@ -30,6 +30,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Int16MultiArray, String
 
+from grasp_overlay.adapters.color_block_detector import ColorBlockDetector
 from grasp_overlay.adapters.gemma_intent import GemmaIntentParser
 from grasp_overlay.adapters.yoloworld_detector import YoloWorldDetector
 from grasp_overlay.core.bbox_targeting import PromptTargetCoordinator
@@ -50,6 +51,9 @@ class OpenVocabBBoxNode(Node):
         self.declare_parameter("weights_path", "")
         self.declare_parameter("min_confidence", 0.30)
         self.declare_parameter("use_gemma_intent", True)
+        # Detector backend: "color" (HSV, reliable for colored blocks, no weights)
+        # or "yoloworld" (open-vocabulary; requires a local weights_path).
+        self.declare_parameter("detector_type", "color")
         # Local Gemma server (loopback/LAN only). No cloud endpoints.
         self.declare_parameter(
             "gemma_url",
@@ -61,15 +65,21 @@ class OpenVocabBBoxNode(Node):
         min_conf = p("min_confidence").get_parameter_value().double_value
         use_gemma = p("use_gemma_intent").get_parameter_value().bool_value
         gemma_url = p("gemma_url").get_parameter_value().string_value
+        detector_type = p("detector_type").get_parameter_value().string_value.lower()
 
-        if not weights_path:
-            raise RuntimeError(
-                "Parameter 'weights_path' is required (local YOLO-World .pt). "
-                "Runtime download is disabled for LAN-only operation."
-            )
+        # ---- build the detector adapter (swappable behind the ObjectDetector port)
+        if detector_type == "yoloworld":
+            if not weights_path:
+                raise RuntimeError(
+                    "detector_type='yoloworld' requires 'weights_path' (local .pt); "
+                    "runtime download is disabled for LAN-only operation."
+                )
+            detector = YoloWorldDetector(weights_path, min_confidence=min_conf)
+        elif detector_type == "color":
+            detector = ColorBlockDetector()  # HSV, local, no weights
+        else:
+            raise RuntimeError(f"Unknown detector_type {detector_type!r} (use 'color' or 'yoloworld').")
 
-        # ---- build the framework-agnostic pieces ----------------------------
-        detector = YoloWorldDetector(weights_path, min_confidence=min_conf)
         vlm = GemmaIntentParser(url=gemma_url) if use_gemma else None
 
         # ---- publishers (the grasp seam) ------------------------------------
