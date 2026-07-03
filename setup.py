@@ -32,6 +32,8 @@ setup(
             "open_vocab_bbox_node = grasp_overlay.ros.open_vocab_bbox_node:main",
             # Thin bridge: /pos_xyz (Position) -> PosInfo (AprilTagInfo) for direct grasp.
             "pos_to_posinfo_bridge = grasp_overlay.ros.pos_to_posinfo_bridge:main",
+            # Base-fixed grasp: /corner_xy + depth --(tf2)--> base -> IK -> arm6_joints.
+            "fixed_camera_grasp_executor = grasp_overlay.ros.fixed_camera_grasp_executor:main",
         ],
     },
 )
