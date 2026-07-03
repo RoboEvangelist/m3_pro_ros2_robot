@@ -35,11 +35,16 @@ def generate_launch_description() -> LaunchDescription:
     weights_path = LaunchConfiguration("weights_path")
     min_confidence = LaunchConfiguration("min_confidence")
     use_gemma_intent = LaunchConfiguration("use_gemma_intent")
+    detector_type = LaunchConfiguration("detector_type")
 
     args = [
         DeclareLaunchArgument(
-            "weights_path",
-            description="Local YOLO-World .pt weights (must already exist; no download).",
+            "detector_type", default_value="color",
+            description="'color' (HSV, reliable for colored blocks, no weights) or 'yoloworld'.",
+        ),
+        DeclareLaunchArgument(
+            "weights_path", default_value="",
+            description="Local YOLO-World .pt (required only when detector_type=yoloworld).",
         ),
         DeclareLaunchArgument("min_confidence", default_value="0.30"),
         DeclareLaunchArgument("use_gemma_intent", default_value="true"),
@@ -73,6 +78,7 @@ def generate_launch_description() -> LaunchDescription:
         package="grasp_overlay", executable="open_vocab_bbox_node", name="open_vocab_bbox_node",
         output="screen",
         parameters=[{
+            "detector_type": detector_type,
             "weights_path": weights_path,
             "min_confidence": min_confidence,
             "use_gemma_intent": use_gemma_intent,
