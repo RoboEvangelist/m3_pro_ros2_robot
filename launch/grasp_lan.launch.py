@@ -26,8 +26,9 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -48,6 +49,10 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument("min_confidence", default_value="0.30"),
         DeclareLaunchArgument("use_gemma_intent", default_value="true"),
+        DeclareLaunchArgument(
+            "arm_mode", default_value="direct",
+            description="'direct' (grasp.py + bridge, no centering) or 'kcf' (center-then-grasp).",
+        ),
     ]
 
     # Local depth camera (reused, hardware-only, no network).
@@ -67,10 +72,23 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
     )
 
-    # Local arm executor: /pos_xyz -> IK -> arm6_joints (reused, zero network).
-    arm_executor = Node(
-        package="largemodel_arm", executable="KCF_track", name="kcf_track_arm",
+    # Arm executor (both reuse Yahboom nodes UNMODIFIED):
+    #   arm_mode=direct : our bridge (/pos_xyz -> PosInfo) + grasp.py (direct 3D grasp,
+    #                     NO image-centering — works for targets low in frame / on floor).
+    #   arm_mode=kcf    : KCF_track (center-then-grasp; needs target near image centre).
+    arm_mode = LaunchConfiguration("arm_mode")
+    bridge = Node(
+        package="grasp_overlay", executable="pos_to_posinfo_bridge", name="pos_to_posinfo_bridge",
         output="screen",
+        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'direct'"])),
+    )
+    arm_direct = Node(
+        package="largemodel_arm", executable="grasp", name="grasp_arm", output="screen",
+        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'direct'"])),
+    )
+    arm_kcf = Node(
+        package="largemodel_arm", executable="KCF_track", name="kcf_track_arm", output="screen",
+        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'kcf'"])),
     )
 
     # Our new local node: prompt + camera -> open-vocab bbox -> /corner_xy.
@@ -85,4 +103,6 @@ def generate_launch_description() -> LaunchDescription:
         }],
     )
 
-    return LaunchDescription(args + [camera, kin, kcf_tracker, arm_executor, open_vocab])
+    return LaunchDescription(
+        args + [camera, kin, kcf_tracker, bridge, arm_direct, arm_kcf, open_vocab]
+    )
