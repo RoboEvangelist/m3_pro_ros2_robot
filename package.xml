@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>grasp_overlay</name>
+  <version>0.1.0</version>
+  <description>
+    Additive, LAN-only prompt-driven grasp overlay for the ROSMASTER M3 Pro.
+    Turns a natural-language command into an open-vocabulary bounding box and
+    publishes it on /corner_xy, reusing the existing local Yahboom KCF/depth/IK/
+    arm grasp pipeline. Does not modify or replace any Yahboom package.
+  </description>
+  <maintainer email="jetson@yahboom.local">jetson</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <!-- Runtime deps for the thin ROS node (all local; no cloud clients). -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

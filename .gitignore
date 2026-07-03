@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Captured frames / audio / models (never commit — may be private or huge)
+*.png
+*.jpg
+*.jpeg
+*.wav
+*.gguf
+*.onnx
+*.onnx.json
+
+# Secrets / local config
+.env
+*.local
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
