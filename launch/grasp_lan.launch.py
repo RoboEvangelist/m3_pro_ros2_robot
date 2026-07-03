@@ -51,7 +51,11 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("use_gemma_intent", default_value="true"),
         DeclareLaunchArgument(
             "arm_mode", default_value="direct",
-            description="'direct' (grasp.py + bridge, no centering) or 'kcf' (center-then-grasp).",
+            description="'direct' (grasp.py + bridge), 'kcf' (center-then-grasp), or 'base_fixed' (tf2 deprojection).",
+        ),
+        DeclareLaunchArgument(
+            "dry_run", default_value="true",
+            description="base_fixed only: log target + IK without moving the arm.",
         ),
     ]
 
@@ -66,29 +70,48 @@ def generate_launch_description() -> LaunchDescription:
     # Local inverse/forward kinematics service (reused, pure compute).
     kin = Node(package="arm_kin", executable="kin_srv", name="kin_ik_fk")
 
-    # Local C++ KCF tracker: /corner_xy + camera -> /pos_xyz (reused, zero network).
+    arm_mode = LaunchConfiguration("arm_mode")
+    _uses_kcf = PythonExpression(["'", arm_mode, "' in ('kcf', 'direct')"])
+    _is_direct = PythonExpression(["'", arm_mode, "' == 'direct'"])
+    _is_kcf = PythonExpression(["'", arm_mode, "' == 'kcf'"])
+    _is_base_fixed = PythonExpression(["'", arm_mode, "' == 'base_fixed'"])
+
+    # Local C++ KCF tracker: /corner_xy + camera -> /pos_xyz (kcf/direct modes only).
     kcf_tracker = Node(
         package="M3Pro_KCF", executable="ALM_KCF_Tracker_Node", name="alm_kcf_tracker",
-        output="screen",
+        output="screen", condition=IfCondition(_uses_kcf),
     )
 
-    # Arm executor (both reuse Yahboom nodes UNMODIFIED):
-    #   arm_mode=direct : our bridge (/pos_xyz -> PosInfo) + grasp.py (direct 3D grasp,
-    #                     NO image-centering — works for targets low in frame / on floor).
-    #   arm_mode=kcf    : KCF_track (center-then-grasp; needs target near image centre).
-    arm_mode = LaunchConfiguration("arm_mode")
+    # Arm executor (all reuse Yahboom nodes UNMODIFIED):
+    #   arm_mode=direct     : bridge (/pos_xyz -> PosInfo) + grasp.py (direct 3D grasp).
+    #   arm_mode=kcf        : KCF_track (center-then-grasp; needs target near image centre).
+    #   arm_mode=base_fixed : our tf2 deprojection executor (correct for the base-fixed
+    #                         camera; grasp anywhere the camera sees + arm can reach).
     bridge = Node(
         package="grasp_overlay", executable="pos_to_posinfo_bridge", name="pos_to_posinfo_bridge",
-        output="screen",
-        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'direct'"])),
+        output="screen", condition=IfCondition(_is_direct),
     )
     arm_direct = Node(
         package="largemodel_arm", executable="grasp", name="grasp_arm", output="screen",
-        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'direct'"])),
+        condition=IfCondition(_is_direct),
     )
     arm_kcf = Node(
         package="largemodel_arm", executable="KCF_track", name="kcf_track_arm", output="screen",
-        condition=IfCondition(PythonExpression(["'", arm_mode, "' == 'kcf'"])),
+        condition=IfCondition(_is_kcf),
+    )
+    # base_fixed: URDF-derived static base_link->camera_link (calibration knob) + tf2 executor.
+    static_cam = Node(
+        package="tf2_ros", executable="static_transform_publisher", name="base_to_camera_link",
+        arguments=["--x", "0.091", "--y", "0.0002", "--z", "0.093",
+                   "--roll", "1.5708", "--pitch", "0", "--yaw", "0",
+                   "--frame-id", "base_link", "--child-frame-id", "camera_link"],
+        condition=IfCondition(_is_base_fixed),
+    )
+    arm_base_fixed = Node(
+        package="grasp_overlay", executable="fixed_camera_grasp_executor",
+        name="fixed_camera_grasp_executor", output="screen",
+        parameters=[{"dry_run": LaunchConfiguration("dry_run")}],
+        condition=IfCondition(_is_base_fixed),
     )
 
     # Our new local node: prompt + camera -> open-vocab bbox -> /corner_xy.
@@ -104,5 +127,6 @@ def generate_launch_description() -> LaunchDescription:
     )
 
     return LaunchDescription(
-        args + [camera, kin, kcf_tracker, bridge, arm_direct, arm_kcf, open_vocab]
+        args + [camera, kin, kcf_tracker, bridge, arm_direct, arm_kcf,
+                static_cam, arm_base_fixed, open_vocab]
     )
