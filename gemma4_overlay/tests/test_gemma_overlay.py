@@ -110,6 +110,20 @@ class StartGemmaScriptTests(unittest.TestCase):
             self.assertEqual(json.loads(cli_wins.stdout)[4:8], ["--host", "127.0.0.1", "--port", "9393"])
             self.assertEqual(json.loads(cli_wins.stdout)[-1], "--offline")
 
+    def test_cli_missing_values_and_double_dash_passthrough(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake_llama_server.py"
+            stub.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            stub.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GEMMA_")}
+            env["GEMMA_SERVER_BIN"] = str(stub)
+            for bad_args in (["--config"], ["--host", ""], ["--port"]):
+                proc = subprocess.run([str(START_SCRIPT), *bad_args], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("ERROR:", proc.stderr)
+            passthru = subprocess.run([str(START_SCRIPT), "--", "--offline", "--port", "9999"], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(passthru.stdout)[-3:], ["--offline", "--port", "9999"])
+
 
 class DescribeFrameTests(unittest.TestCase):
     def test_describe_frame_sends_multimodal_payload(self):
