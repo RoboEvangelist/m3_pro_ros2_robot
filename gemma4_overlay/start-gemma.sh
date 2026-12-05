@@ -1,25 +1,21 @@
 #!/bin/bash
-# Serve the SAME cached Gemma 4 12B Q4_K_M (multimodal) that was used before.
-# The HF repo no longer lists the Q4_K_M tag, so we load the cached local files
-# directly (no -hf remote lookup, no re-download).
-set -e
-REPO="$HOME/.cache/huggingface/hub/models--ggml-org--gemma-4-12B-it-GGUF"
-MODEL=$(find "$REPO/snapshots" -name "gemma-4-12B-it-Q4_K_M.gguf" | head -1)
-MMPROJ=$(find "$REPO/snapshots" -name "mmproj-gemma-4-12B-it-Q8_0.gguf" | head -1)
+set -euo pipefail
 
-if [ -z "$MODEL" ]; then
-  echo "ERROR: cached gemma-4-12B-it-Q4_K_M.gguf not found under $REPO" >&2
-  exit 1
-fi
-echo "model:  $MODEL"
-echo "mmproj: $MMPROJ"
+SERVER_BIN="${GEMMA_SERVER_BIN:-llama-server}"
+MODEL="${GEMMA_HF_MODEL:-ggml-org/gemma-4-12B-it-GGUF:Q4_0}"
+ALIAS="${GEMMA_ALIAS:-local-gemma}"
+HOST="${GEMMA_BIND_HOST:-0.0.0.0}"
+PORT="${GEMMA_PORT:-8080}"
+CTX="${GEMMA_CTX:-32768}"
+NGL="${GEMMA_NGL:--1}"
+REASONING="${GEMMA_REASONING:-off}"
 
-llama-server \
-  --model "$MODEL" \
-  --mmproj "$MMPROJ" \
-  --alias local-gemma \
-  --host 0.0.0.0 \
-  --port 8080 \
-  -c 32768 \
-  --n-gpu-layers -1 \
-  --reasoning off
+exec "$SERVER_BIN" \
+  -hf "$MODEL" \
+  --alias "$ALIAS" \
+  --host "$HOST" \
+  --port "$PORT" \
+  -c "$CTX" \
+  --n-gpu-layers "$NGL" \
+  --reasoning "$REASONING" \
+  "$@"
