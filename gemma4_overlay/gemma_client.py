@@ -24,9 +24,12 @@ _MIME_BY_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"
 
 
 def _infer_mime(path: Path, data: bytes) -> str:
+    # Prefer header magic bytes over file extension because temp/camera files can be misnamed.
     for sig, mime in _MIME_BY_SIG:
-        if data.startswith(sig): return mime
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP": return "image/webp"
+        if data.startswith(sig):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
     return _MIME_BY_EXT.get(path.suffix.lower(), "image/png")
 
 
@@ -75,21 +78,32 @@ class GemmaConfig:
         )
     def validate(self) -> "GemmaConfig":
         p = urlparse(self.base_url)
-        if p.scheme not in ("http", "https") or not p.netloc: raise ValueError(f"Invalid Gemma base_url: {self.base_url!r}")
-        if not self.model: raise ValueError("Gemma model must be non-empty")
+        if p.scheme not in ("http", "https") or not p.netloc:
+            raise ValueError(f"Invalid Gemma base_url: {self.base_url!r}")
+        if not self.model:
+            raise ValueError("Gemma model must be non-empty")
         if self.timeout_s <= 0 or self.health_timeout_s <= 0 or self.models_timeout_s <= 0 or self.startup_timeout_s <= 0 or self.poll_interval_s <= 0:
             raise ValueError("All timeout and poll_interval settings must be > 0")
-        if self.max_tokens <= 0: raise ValueError(f"max_tokens must be > 0, got {self.max_tokens}")
-        if not (0.0 <= self.temperature <= 2.0): raise ValueError(f"temperature must be in [0, 2], got {self.temperature}")
+        if self.max_tokens <= 0:
+            raise ValueError(f"max_tokens must be > 0, got {self.max_tokens}")
+        if not (0.0 <= self.temperature <= 2.0):
+            raise ValueError(f"temperature must be in [0, 2], got {self.temperature}")
         for name, ep in (("health_path", self.health_path), ("models_path", self.models_path), ("chat_path", self.chat_path)):
-            if not ep or not ep.startswith("/"): raise ValueError(f"{name} must start with '/', got {ep!r}")
+            if not ep or not ep.startswith("/"):
+                raise ValueError(f"{name} must start with '/', got {ep!r}")
         return self
+
     @property
-    def health_url(self) -> str: return f"{self.base_url}{self.health_path}"
+    def health_url(self) -> str:
+        return f"{self.base_url}{self.health_path}"
+
     @property
-    def models_url(self) -> str: return f"{self.base_url}{self.models_path}"
+    def models_url(self) -> str:
+        return f"{self.base_url}{self.models_path}"
+
     @property
-    def chat_url(self) -> str: return f"{self.base_url}{self.chat_path}"
+    def chat_url(self) -> str:
+        return f"{self.base_url}{self.chat_path}"
 
 @dataclass
 class GemmaResult:
@@ -143,9 +157,12 @@ class GemmaClient:
         t0, deadline = time.monotonic(), time.monotonic() + eff_timeout
         while True:
             if abort_check is not None:
-                if err := abort_check(): raise RuntimeError(err)
-            if self.is_healthy(timeout_s=min(self.config.health_timeout_s, eff_poll + 1.0)): return time.monotonic() - t0
-            if time.monotonic() >= deadline: raise RuntimeError(f"Timed out waiting for Gemma server at {self.config.health_url}")
+                if err := abort_check():
+                    raise RuntimeError(err)
+            if self.is_healthy(timeout_s=min(self.config.health_timeout_s, eff_poll + 1.0)):
+                return time.monotonic() - t0
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Timed out waiting for Gemma server at {self.config.health_url}")
             time.sleep(eff_poll)
 
     def list_models(self, timeout_s: Optional[float] = None) -> list[str]:
@@ -155,7 +172,8 @@ class GemmaClient:
         except (HTTPError, URLError) as e:
             raise _http_err(e, "Gemma models") from e
         data = parsed.get("data") if isinstance(parsed, dict) else None
-        if not isinstance(data, list): raise RuntimeError("Invalid /v1/models response: missing 'data' list")
+        if not isinstance(data, list):
+            raise RuntimeError("Invalid /v1/models response: missing 'data' list")
         return [str(m["id"]) for m in data if isinstance(m, dict) and m.get("id")]
 
     def validate_ready(self, timeout_s: Optional[float] = None) -> list[str]:
@@ -173,7 +191,8 @@ class GemmaClient:
         return models
 
     def chat(self, messages: list[dict], *, temperature: Optional[float] = None, max_tokens: Optional[int] = None, timeout_s: Optional[float] = None, trace_id: Optional[str] = None) -> GemmaResult:
-        if not isinstance(messages, list) or not messages: raise ValueError("messages must be a non-empty list")
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("messages must be a non-empty list")
         tid = trace_id or uuid.uuid4().hex[:12]
         payload = {"model": self.config.model, "messages": messages, "stream": False,
                    "temperature": self.config.temperature if temperature is None else float(temperature),
@@ -193,23 +212,28 @@ class GemmaClient:
         if not text:
             self._emit("chat_error", tid, elapsed_s=round(elapsed_s, 3), error="empty_response")
             raise RuntimeError("Invalid or empty Gemma response")
+        # Different llama.cpp versions populate token counts under OpenAI usage or raw timings.
         usage, timings = parsed.get("usage") or {}, parsed.get("timings") or {}
         res = GemmaResult(text=text, trace_id=tid, elapsed_s=elapsed_s,
                           prompt_tokens=int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0),
                           completion_tokens=int(usage.get("completion_tokens") or timings.get("predicted_n") or 0),
                           prompt_per_second=float(timings.get("prompt_per_second") or 0.0), predicted_per_second=float(timings.get("predicted_per_second") or 0.0))
+        # to_metrics() already includes trace_id, so avoid passing tid twice.
         self._emit("chat_ok", **res.to_metrics())
         return res
 
     def describe_image_bytes(self, image_bytes: bytes, prompt: str, *, mime_type: str = "image/png", **kwargs) -> GemmaResult:
-        if not image_bytes: raise ValueError("image_bytes must be non-empty")
-        if not isinstance(prompt, str) or not prompt.strip(): raise ValueError("prompt must be non-empty")
+        if not image_bytes:
+            raise ValueError("image_bytes must be non-empty")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be non-empty")
         b64 = base64.b64encode(image_bytes).decode("utf-8")
         return self.chat([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}}, {"type": "text", "text": prompt}]}], **kwargs)
 
     def describe_image(self, image_path: Union[str, Path], prompt: str, **kwargs) -> GemmaResult:
         path = Path(image_path)
-        if not path.is_file(): raise FileNotFoundError(f"Image not found: {path}")
+        if not path.is_file():
+            raise FileNotFoundError(f"Image not found: {path}")
         data = path.read_bytes()
         return self.describe_image_bytes(data, prompt, mime_type=_infer_mime(path, data), **kwargs)
 
@@ -229,7 +253,8 @@ if __name__ == "__main__":
         if args.model is not None:
             overrides["model"] = args.model
         cfg = GemmaConfig(**{**cfg.__dict__, **overrides})
-    try: print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": GemmaClient(cfg).validate_ready()}))
+    try:
+        print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": GemmaClient(cfg).validate_ready()}))
     except Exception as exc:
         print(json.dumps({"ok": False, "base_url": cfg.base_url, "model": cfg.model, "error": str(exc)}))
         raise SystemExit(1)
