@@ -24,38 +24,30 @@ SECURITY NOTE: this binds to 127.0.0.1 only (loopback) and has NO auth.
 Keep it loopback-only; do not expose it on 0.0.0.0 without adding auth.
 """
 import argparse
-import base64
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import wave
-import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
-from urllib.request import Request, urlopen
+from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+from see_and_speak import LANGUAGES  # noqa: E402
 
 GEMMA_URL = os.environ.get("GEMMA_API_URL", "http://127.0.0.1:8080") + "/v1/chat/completions"
 GEMMA_MODEL = os.environ.get("GEMMA_MODEL", "local-gemma")
 FRAME_PATH = "/tmp/svc_frame.png"
 WAV_PATH = "/tmp/svc_out.wav"
-
-LANGUAGES = {
-    "en": {
-        "voice": "/home/jetson/MODELS/tts/en_gb/en_GB-cori-high.onnx",
-        "prompt": ("You are a robot's eyes. Look at what you see and describe it in "
-                   "2-3 short, natural spoken sentences. Be concrete about objects, "
-                   "people, and the setting. Reply ONLY in English. Do not mention "
-                   "that it is an image or a photo."),
-    },
-    "es": {
-        "voice": "/home/jetson/MODELS/tts/es/es_ES-davefx-medium.onnx",
-        "prompt": ("Eres los ojos de un robot. Describe lo que ves en 2 o 3 frases "
-                   "cortas y naturales. Responde UNICAMENTE en espanol. No menciones "
-                   "que es una imagen o una foto."),
-    },
-}
 
 
 def now():
@@ -123,23 +115,13 @@ class Engine:
         return WAV_PATH
 
 
+def describe_with_metrics(image_path, prompt, timeout=180):
+    cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL, timeout_s=timeout)
+    return GemmaClient(cfg, transport=urlopen).describe_image(image_path, prompt)
+
+
 def describe(image_path, prompt, timeout=180):
-    with open(image_path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("utf-8")
-    payload = {
-        "model": GEMMA_MODEL,
-        "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-            {"type": "text", "text": prompt},
-        ]}],
-        "temperature": 0.2, "max_tokens": 200, "stream": False,
-    }
-    data = json.dumps(payload).encode("utf-8")
-    req = Request(GEMMA_URL, data=data,
-                  headers={"Content-Type": "application/json"}, method="POST")
-    with urlopen(req, timeout=timeout) as resp:
-        parsed = json.loads(resp.read().decode("utf-8"))
-    return parsed["choices"][0]["message"]["content"].strip()
+    return describe_with_metrics(image_path, prompt, timeout=timeout).text
 
 
 def play(wav_path):
@@ -175,30 +157,44 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/seeandspeak":
             lang = q.get("lang", ["en"])[0]
-            prompt = q.get("prompt", [None])[0] or LANGUAGES.get(lang, LANGUAGES["en"])["prompt"]
+            custom_prompt = q.get("prompt", [None])[0]
             speak = q.get("speak", ["1"])[0] != "0"
             try:
+                if not custom_prompt and lang not in LANGUAGES:
+                    raise ValueError(f"Unsupported lang {lang!r}; choose from {sorted(LANGUAGES)}")
+                prompt = custom_prompt or LANGUAGES[lang]["prompt"]
                 t = {}
                 s = now(); ENGINE.grab(); t["grab_s"] = round(now() - s, 3)
-                s = now(); text = describe(FRAME_PATH, prompt); t["describe_s"] = round(now() - s, 3)
+                s = now(); res = describe_with_metrics(FRAME_PATH, prompt); t["describe_s"] = round(now() - s, 3)
                 if speak:
-                    s = now(); ENGINE.synth(lang, text); t["synth_s"] = round(now() - s, 3)
+                    s = now(); ENGINE.synth(lang, res.text); t["synth_s"] = round(now() - s, 3)
                     s = now(); play(WAV_PATH); t["play_s"] = round(now() - s, 3)
                 t["total_s"] = round(sum(t.values()), 3)
-                self._json(200, {"text": text, "lang": lang, "timings": t})
+                self._json(200, {"text": res.text, "lang": lang, "trace_id": res.trace_id,
+                                 "timings": t, "model_metrics": res.to_metrics()})
+            except ValueError as e:
+                self._json(400, {"error": f"{type(e).__name__}: {e}"})
             except (HTTPError, URLError, RuntimeError) as e:
                 self._json(500, {"error": f"{type(e).__name__}: {e}"})
             return
         self._json(404, {"error": "unknown path"})
 
 
-def main():
+def main(argv=None):
     global ENGINE
     ap = argparse.ArgumentParser()
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--use-cuda", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--validate-only", action="store_true",
+                    help="verify Gemma endpoint and model readiness, then exit")
+    args = ap.parse_args(argv)
+
+    if args.validate_only:
+        cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL)
+        models = GemmaClient(cfg, transport=urlopen).validate_ready()
+        print(f"[svc] validated {cfg.base_url} (model={cfg.model}, advertised={models})", flush=True)
+        return
 
     ENGINE = Engine(args.camera, args.use_cuda)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
