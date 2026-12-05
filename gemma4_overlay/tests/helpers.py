@@ -12,8 +12,10 @@ from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
 
 
 def make_solid_rect_png(w=320, h=240, fg=(235, 20, 20), bg=(0, 60, 220)) -> bytes:
+    """Build a minimal 24-bit RGB PNG via stdlib zlib (no Pillow/OpenCV needed)."""
     rows = []
     for y in range(h):
+        # Scanline filter byte 0 (None) followed by RGB pixels.
         row = bytearray([0])
         in_y = h // 4 <= y < (3 * h) // 4
         for x in range(w):
@@ -42,8 +44,9 @@ class _FakeResp(io.BytesIO):
 
 
 class RecordingTransport:
-    """Fake urlopen callable recording requests and returning queued responses."""
+    """Fake urlopen callable recording requests and popping queued responses."""
     def __init__(self, *responses):
+        # FIFO queue of (http_status, payload_dict) tuples or BaseException instances.
         self.responses = list(responses)
         self.calls = []
 
@@ -80,6 +83,7 @@ def running_gemma_server(extra_args=("--offline",), extra_env=None, on_event=Non
                 raise RuntimeError(f"{exc}\n{log_f.read()}") from exc
             yield client, log_f
         finally:
+            # Always terminate llama-server so failed smoke tests never leave VRAM pinned.
             if proc.poll() is None:
                 proc.terminate()
                 try: proc.wait(timeout=15)

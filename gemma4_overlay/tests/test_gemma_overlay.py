@@ -88,6 +88,26 @@ class StartGemmaScriptTests(unittest.TestCase):
                     self.assertEqual(proc.returncode, 2)
                     self.assertIn("ERROR:", proc.stderr)
 
+    def test_custom_yaml_config_and_env_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake_llama_server.py"
+            stub.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            stub.chmod(0o755)
+            yml = Path(tmp) / "custom_gemma.yaml"
+            yml.write_text(
+                f"server:\n  binary: {stub}\n  hf_model: org/yaml:Q4_0\n  alias: yaml-gemma\n"
+                "  bind_host: 127.0.0.1\n  port: 9191\n  context_length: 2048\n"
+                "  n_gpu_layers: 10\n  reasoning: auto\n  allowed_reasoning: [on, off, auto]\n"
+                "client:\n  base_url: http://127.0.0.1:9191\n  model: yaml-gemma\n"
+                "  endpoints:\n    health: /health\n    models: /v1/models\n    chat: /v1/chat/completions\n",
+                encoding="utf-8",
+            )
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith("GEMMA_")}
+            from_yaml = subprocess.run([str(START_SCRIPT), "--config", str(yml)], env=base_env, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(from_yaml.stdout), ["-hf", "org/yaml:Q4_0", "--alias", "yaml-gemma", "--host", "127.0.0.1", "--port", "9191", "-c", "2048", "--n-gpu-layers", "10", "--reasoning", "auto"])
+            env_wins = subprocess.run([str(START_SCRIPT), "--config", str(yml)], env={**base_env, "GEMMA_PORT": "9292"}, capture_output=True, text=True, check=True)
+            self.assertIn("9292", json.loads(env_wins.stdout))
+
 
 class DescribeFrameTests(unittest.TestCase):
     def test_describe_frame_sends_multimodal_payload(self):
@@ -133,6 +153,11 @@ class SeeAndSpeakReuseTests(unittest.TestCase):
         with mock.patch.object(see_and_speak, "urlopen", side_effect=val_t):
             see_and_speak.main(["--validate-only"])
         self.assertEqual(len(val_t.calls), 2)
+
+        cli_t = helpers.RecordingTransport((200, {"status": "ok"}), (200, {"data": [{"id": "cli-model"}]}))
+        with mock.patch.object(see_and_speak, "urlopen", side_effect=cli_t):
+            see_and_speak.main(["--validate-only", "--base-url", "http://127.0.0.1:9999", "--model", "cli-model"])
+        self.assertEqual(cli_t.calls[0][0], "http://127.0.0.1:9999/health")
 
         svc_t = helpers.RecordingTransport((200, {
             "choices": [{"message": {"content": " Blue mat. "}}],
