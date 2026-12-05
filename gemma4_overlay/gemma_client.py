@@ -259,7 +259,7 @@ class GemmaClient:
         return self.describe_image_bytes(data, prompt, mime_type=_infer_mime(path, data), **kwargs)
 
 
-if __name__ == "__main__":
+def main(argv: Optional[list[str]] = None, *, transport=urlopen) -> int:
     ap = argparse.ArgumentParser(description="Validate local Gemma llama-server readiness.")
     ap.add_argument("--validate", action="store_true", help="Check /health and /v1/models")
     ap.add_argument("--config", default=None, help="Path to gemma.yaml override")
@@ -267,13 +267,19 @@ if __name__ == "__main__":
     ap.add_argument("--host", default=None, help="Override server host/IP")
     ap.add_argument("--port", type=int, default=None, help="Override server port")
     ap.add_argument("--model", default=None, help="Override expected model alias")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     eff_url = resolve_cli_base_url(args.base_url, args.host, args.port)
     cfg = GemmaConfig.from_env(config_path=args.config, base_url=eff_url)
     if args.model is not None:
         cfg = GemmaConfig(**{**cfg.__dict__, "model": args.model})
     try:
-        print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": GemmaClient(cfg).validate_ready()}))
+        models = GemmaClient(cfg, transport=transport).validate_ready()
+        print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": models}))
+        return 0
     except Exception as exc:
         print(json.dumps({"ok": False, "base_url": cfg.base_url, "model": cfg.model, "error": str(exc)}))
-        raise SystemExit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

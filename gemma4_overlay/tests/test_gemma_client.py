@@ -1,14 +1,17 @@
 """Unit tests for shared GemmaConfig validation, GemmaClient, and tracing events."""
-import sys, tempfile, unittest
+import contextlib, io, json, os, sys, tempfile, unittest
 from pathlib import Path
-from urllib.error import URLError
+from unittest import mock
+from urllib.error import HTTPError, URLError
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 import helpers  # noqa: E402
-from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+import gemma_client  # noqa: E402
+import overlay_config  # noqa: E402
+from gemma_client import GemmaClient, GemmaConfig, resolve_cli_base_url  # noqa: E402
 from overlay_config import load_gemma_yaml, load_pipeline_yaml, resolve_server_settings  # noqa: E402
 
 
@@ -30,11 +33,19 @@ class GemmaConfigTests(unittest.TestCase):
             GemmaConfig(max_tokens=0),
             GemmaConfig(temperature=-0.1),
             GemmaConfig(temperature=2.5),
+            GemmaConfig(health_path=""),
         ]
         for cfg in bad_cases:
             with self.subTest(cfg=cfg):
                 with self.assertRaises(ValueError):
                     cfg.validate()
+
+    def test_resolve_cli_base_url_variants(self):
+        self.assertIsNone(resolve_cli_base_url())
+        self.assertEqual(resolve_cli_base_url("http://10.0.0.2:7000"), "http://10.0.0.2:7000")
+        self.assertEqual(resolve_cli_base_url(host="127.0.0.2"), "http://127.0.0.2:8080")
+        self.assertEqual(resolve_cli_base_url(port=9090), "http://127.0.0.1:9090")
+        self.assertEqual(resolve_cli_base_url(host="127.0.0.2", port=9090), "http://127.0.0.2:9090")
 
 
 class GemmaClientTests(unittest.TestCase):
@@ -97,6 +108,59 @@ class GemmaClientTests(unittest.TestCase):
         self.assertIn("Gemma unreachable", str(ctx.exception))
         self.assertEqual(events[-1]["event"], "chat_error")
         self.assertEqual(events[-1]["trace_id"], "errtrace1")
+
+    def test_error_paths_webp_wait_and_cli_main(self):
+        # WEBP header detection and extension fallback when bytes lack magic prefix.
+        wt = helpers.RecordingTransport((200, {"choices": [{"message": {"content": "webp"}}]}), (200, {"choices": [{"message": {"content": "ext"}}]}))
+        wc = GemmaClient(transport=wt)
+        with tempfile.NamedTemporaryFile(suffix=".bin") as f1, tempfile.NamedTemporaryFile(suffix=".webp") as f2:
+            f1.write(b"RIFF\x00\x00\x00\x00WEBPvp8"); f1.flush()
+            f2.write(b"nonmagic-bytes"); f2.flush()
+            self.assertEqual(wc.describe_image(f1.name, "q").text, "webp")
+            self.assertEqual(wc.describe_image(f2.name, "q").text, "ext")
+        self.assertTrue(wt.calls[0][2]["messages"][0]["content"][0]["image_url"]["url"].startswith("data:image/webp;base64,"))
+        self.assertTrue(wt.calls[1][2]["messages"][0]["content"][0]["image_url"]["url"].startswith("data:image/webp;base64,"))
+
+        # HTTPError, URLError, and malformed responses in list_models/chat/is_healthy.
+        http_err = HTTPError("http://127.0.0.1:8080", 502, "Bad Gateway", {}, io.BytesIO(b"upstream down"))
+        ec = GemmaClient(transport=helpers.RecordingTransport(http_err, URLError("down"), (200, {"not_data": []})))
+        with self.assertRaisesRegex(RuntimeError, "HTTP 502: upstream down"):
+            ec.list_models()
+        with self.assertRaisesRegex(RuntimeError, "Gemma unreachable"):
+            ec.list_models()
+        with self.assertRaisesRegex(RuntimeError, "missing 'data' list"):
+            ec.list_models()
+
+        ev = []
+        hc = GemmaClient(transport=helpers.RecordingTransport(
+            HTTPError("http://127.0.0.1:8080", 500, "Err", {}, io.BytesIO(b"boom")),
+            URLError("down"),
+            (503, {"status": "loading"}),
+            (200, {"status": "ok"}),
+        ), on_event=ev.append)
+        with self.assertRaisesRegex(RuntimeError, "HTTP 500: boom"):
+            hc.chat([{"role": "user", "content": "hi"}])
+        self.assertFalse(hc.is_healthy())
+        self.assertGreaterEqual(hc.wait_until_ready(timeout_s=1.0, poll_interval_s=0.001), 0.0)
+        with self.assertRaises(ValueError):
+            hc.chat([])
+        with self.assertRaisesRegex(RuntimeError, "early abort"):
+            hc.wait_until_ready(timeout_s=1.0, poll_interval_s=0.001, abort_check=lambda: "early abort")
+        tc = GemmaClient(transport=helpers.RecordingTransport((503, None), (503, None), (503, None)))
+        with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            tc.wait_until_ready(timeout_s=0.005, poll_interval_s=0.002)
+
+        # gemma_client.main() CLI returns 0 on valid models and 1 on failure.
+        buf_ok, buf_fail = io.StringIO(), io.StringIO()
+        ok_t = helpers.RecordingTransport((200, {"status": "ok"}), (200, {"data": [{"id": "m1"}]}))
+        with contextlib.redirect_stdout(buf_ok):
+            rc_ok = gemma_client.main(["--validate", "--host", "127.0.0.1", "--port", "8088", "--model", "m1"], transport=ok_t)
+        self.assertEqual(rc_ok, 0)
+        self.assertTrue(json.loads(buf_ok.getvalue())["ok"])
+        with contextlib.redirect_stdout(buf_fail):
+            rc_fail = gemma_client.main(["--validate"], transport=helpers.RecordingTransport(URLError("offline")))
+        self.assertEqual(rc_fail, 1)
+        self.assertFalse(json.loads(buf_fail.getvalue())["ok"])
 
 
 class OverlayConfigTests(unittest.TestCase):
@@ -163,3 +227,34 @@ class OverlayConfigTests(unittest.TestCase):
                 load_pipeline_yaml(config_path=bad_pipe)
             with self.assertRaises(FileNotFoundError):
                 load_pipeline_yaml(config_path=Path(tmp) / "missing.yaml")
+
+            # Bool/non-int port, empty allowed_reasoning, empty audio.players, and non-dict YAML root.
+            for bad_port in (True, "abc"):
+                with self.assertRaises(ValueError):
+                    resolve_server_settings(config_path=gemma_yml, environ={}, port=bad_port)
+            no_reason = Path(tmp) / "no_reason.yaml"
+            no_reason.write_text(gemma_yml.read_text(encoding="utf-8").replace("[on, off, auto]", "[]"), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resolve_server_settings(config_path=no_reason, environ={})
+            no_players = Path(tmp) / "no_players.yaml"
+            no_players.write_text(pipe_yml.read_text(encoding="utf-8").replace("[aplay]", "[]"), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_pipeline_yaml(config_path=no_players)
+            list_yml = Path(tmp) / "list.yaml"
+            list_yml.write_text("- item\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_gemma_yaml(config_path=list_yml)
+
+            # overlay_config.main() CLI paths: validate, --print-server-lines, missing bin, missing file.
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(overlay_config.main([]), 0)
+            out2 = io.StringIO()
+            with mock.patch.dict(os.environ, {"GEMMA_SERVER_BIN": sys.executable}), contextlib.redirect_stdout(out2):
+                self.assertEqual(overlay_config.main(["--print-server-lines", "--host", "127.0.0.1", "--port", "9001"]), 0)
+            self.assertEqual(out2.getvalue().splitlines()[3:5], ["127.0.0.1", "9001"])
+            with mock.patch.dict(os.environ, {"GEMMA_SERVER_BIN": "/nonexistent/bin"}), contextlib.redirect_stderr(err):
+                self.assertEqual(overlay_config.main(["--print-server-lines"]), 2)
+            self.assertIn("[start-gemma] ERROR:", err.getvalue())
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(overlay_config.main(["--config", str(Path(tmp) / "missing.yaml")]), 2)
