@@ -13,10 +13,24 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from overlay_config import load_gemma_yaml  # noqa: E402
+from overlay_config import DEFAULT_CLIENT_BASE_URL, load_gemma_yaml  # noqa: E402
 
 _CLIENT_CFG = load_gemma_yaml()["client"]
 _ENDPOINTS = _CLIENT_CFG["endpoints"]
+
+
+def resolve_cli_base_url(
+    base_url: Optional[str] = None,
+    host: Optional[str] = None,
+    port: Optional[int] = None,
+) -> Optional[str]:
+    """Build a server base URL from CLI flags, or return None if omitted."""
+    if base_url is not None:
+        return base_url
+    if host is not None or port is not None:
+        parsed = urlparse(DEFAULT_CLIENT_BASE_URL)
+        return f"{parsed.scheme}://{host or parsed.hostname}:{parsed.port if port is None else port}"
+    return None
 
 EventSink = Optional[Callable[[dict], None]]
 _MIME_BY_SIG = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"))
@@ -41,7 +55,7 @@ def _http_err(exc: Exception, label: str) -> RuntimeError:
 @dataclass
 class GemmaConfig:
     """Validated configuration for connecting to a local llama.cpp Gemma server."""
-    base_url: str = str(_CLIENT_CFG["base_url"])
+    base_url: str = DEFAULT_CLIENT_BASE_URL
     model: str = str(_CLIENT_CFG["model"])
     timeout_s: float = float(_CLIENT_CFG["timeout_s"])
     temperature: float = float(_CLIENT_CFG["temperature"])
@@ -64,12 +78,19 @@ class GemmaConfig:
         self.base_url = url
         self.model = self.model.strip()
     @classmethod
-    def from_env(cls, environ: Optional[Mapping[str, str]] = None, config_path: Optional[Union[str, Path]] = None) -> "GemmaConfig":
+    def from_env(
+        cls,
+        environ: Optional[Mapping[str, str]] = None,
+        config_path: Optional[Union[str, Path]] = None,
+        *,
+        base_url: Optional[str] = None,
+    ) -> "GemmaConfig":
         env = os.environ if environ is None else environ
         c = load_gemma_yaml(config_path=config_path, environ=env)["client"]
         ep = c["endpoints"]
+        resolved_url = base_url if base_url is not None else (env["GEMMA_API_URL"] if "GEMMA_API_URL" in env else DEFAULT_CLIENT_BASE_URL)
         return cls(
-            base_url=env["GEMMA_API_URL"] if "GEMMA_API_URL" in env else str(c["base_url"]),
+            base_url=resolved_url,
             model=env["GEMMA_MODEL"] if "GEMMA_MODEL" in env else str(c["model"]),
             timeout_s=float(c["timeout_s"]), temperature=float(c["temperature"]), max_tokens=int(c["max_tokens"]),
             health_timeout_s=float(c["health_timeout_s"]), models_timeout_s=float(c["models_timeout_s"]),
@@ -243,16 +264,14 @@ if __name__ == "__main__":
     ap.add_argument("--validate", action="store_true", help="Check /health and /v1/models")
     ap.add_argument("--config", default=None, help="Path to gemma.yaml override")
     ap.add_argument("--base-url", default=None, help="Override server base URL")
+    ap.add_argument("--host", default=None, help="Override server host/IP")
+    ap.add_argument("--port", type=int, default=None, help="Override server port")
     ap.add_argument("--model", default=None, help="Override expected model alias")
     args = ap.parse_args()
-    cfg = GemmaConfig.from_env(config_path=args.config)
-    if args.base_url is not None or args.model is not None:
-        overrides = {}
-        if args.base_url is not None:
-            overrides["base_url"] = args.base_url
-        if args.model is not None:
-            overrides["model"] = args.model
-        cfg = GemmaConfig(**{**cfg.__dict__, **overrides})
+    eff_url = resolve_cli_base_url(args.base_url, args.host, args.port)
+    cfg = GemmaConfig.from_env(config_path=args.config, base_url=eff_url)
+    if args.model is not None:
+        cfg = GemmaConfig(**{**cfg.__dict__, "model": args.model})
     try:
         print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": GemmaClient(cfg).validate_ready()}))
     except Exception as exc:

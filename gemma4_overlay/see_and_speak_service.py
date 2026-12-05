@@ -42,7 +42,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+from gemma_client import GemmaClient, GemmaConfig, resolve_cli_base_url  # noqa: E402
 from overlay_config import load_gemma_yaml, load_pipeline_yaml  # noqa: E402
 from see_and_speak import LANGUAGES  # noqa: E402
 
@@ -63,7 +63,7 @@ def now():
 class Engine:
     """Holds the resident camera handle and Piper voices."""
 
-    def __init__(self, camera_index, use_cuda, pipe_cfg=None, gemma_url=None, gemma_model=None):
+    def __init__(self, camera_index, use_cuda, pipe_cfg=None, gemma_url=None, gemma_model=None, default_lang="en"):
         # Lazy imports allow --validate-only and unit tests to run off-robot.
         import cv2
         self.cv2 = cv2
@@ -72,6 +72,7 @@ class Engine:
         self.use_cuda = use_cuda
         self.pipe_cfg = pipe_cfg or _PIPE_CFG
         self.languages = self.pipe_cfg["languages"]
+        self.default_lang = default_lang
         self.frame_path = str(self.pipe_cfg["paths"]["service_frame"])
         self.wav_path = str(self.pipe_cfg["paths"]["service_wav"])
         self.gemma_url = gemma_url
@@ -176,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/seeandspeak":
             langs = ENGINE.languages
-            lang = q.get("lang", [ENGINE.pipe_cfg["default_language"]])[0]
+            lang = q.get("lang", [ENGINE.default_lang])[0]
             custom_prompt = q.get("prompt", [None])[0]
             speak = q.get("speak", ["1"])[0] != "0"
             try:
@@ -206,19 +207,24 @@ def main(argv=None):
     ap.add_argument("--config", default=None, help="Path to see_and_speak.yaml override")
     ap.add_argument("--gemma-config", default=None, help="Path to gemma.yaml override")
     ap.add_argument("--base-url", default=None, help="Override Gemma server base URL")
+    ap.add_argument("--gemma-host", default=None, help="Override Gemma server host/IP")
+    ap.add_argument("--gemma-port", type=int, default=None, help="Override Gemma server port")
     ap.add_argument("--model", default=None, help="Override Gemma model alias")
-    ap.add_argument("--camera", type=int, default=None, help="Override UVC camera index")
-    ap.add_argument("--port", type=int, default=None, help="Override local HTTP port")
+    ap.add_argument("--camera", type=int, default=0, help="UVC camera index at launch")
+    ap.add_argument("--default-lang", default="en", help="Default language when ?lang= is omitted")
+    ap.add_argument("--host", default="127.0.0.1", help="HTTP bind host (keep loopback-only)")
+    ap.add_argument("--port", type=int, default=8770, help="Local HTTP service port")
     ap.add_argument("--use-cuda", action="store_true")
     ap.add_argument("--validate-only", action="store_true",
                     help="verify Gemma endpoint and model readiness, then exit")
     args = ap.parse_args(argv)
 
+    cli_url = resolve_cli_base_url(args.base_url, args.gemma_host, args.gemma_port)
     if args.gemma_config:
-        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config)
-        eff_url, eff_model = args.base_url or g_cfg.chat_url, args.model or g_cfg.model
+        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config, base_url=cli_url)
+        eff_url, eff_model = g_cfg.chat_url, args.model or g_cfg.model
     else:
-        eff_url, eff_model = args.base_url or GEMMA_URL, args.model or GEMMA_MODEL
+        eff_url, eff_model = cli_url or GEMMA_URL, args.model or GEMMA_MODEL
 
     if args.validate_only:
         cfg = GemmaConfig(base_url=eff_url, model=eff_model)
@@ -227,14 +233,13 @@ def main(argv=None):
         return
 
     pipe_cfg = load_pipeline_yaml(args.config) if args.config else _PIPE_CFG
-    cam_idx = int(pipe_cfg["camera"]["index"]) if args.camera is None else args.camera
-    svc_host = str(pipe_cfg["service"]["bind_host"])
-    svc_port = int(pipe_cfg["service"]["port"]) if args.port is None else args.port
+    if args.default_lang not in pipe_cfg["languages"]:
+        ap.error(f"Unsupported --default-lang {args.default_lang!r}")
 
-    ENGINE = Engine(cam_idx, args.use_cuda, pipe_cfg=pipe_cfg, gemma_url=eff_url, gemma_model=eff_model)
+    ENGINE = Engine(args.camera, args.use_cuda, pipe_cfg=pipe_cfg, gemma_url=eff_url, gemma_model=eff_model, default_lang=args.default_lang)
     # Bind strictly to loopback (default 127.0.0.1) because the HTTP API has no auth.
-    srv = ThreadingHTTPServer((svc_host, svc_port), Handler)
-    print(f"[svc] listening on http://{svc_host}:{svc_port} "
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"[svc] listening on http://{args.host}:{args.port} "
           f"(endpoints: /seeandspeak, /health)", flush=True)
     try:
         srv.serve_forever()
