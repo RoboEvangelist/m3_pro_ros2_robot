@@ -1,26 +1,41 @@
 #!/bin/bash
 set -euo pipefail
 
-# Launch llama-server with defaults from config/gemma.yaml, overridden by
-# GEMMA_* env vars and optional leading --config <path> / trailing CLI flags.
+# Launch llama-server using invariant model/server defaults from config/gemma.yaml.
+# Launch-time host, port, and config path are passed via CLI flags (--host, --port,
+# --config) or GEMMA_* env vars; remaining flags pass directly to llama-server.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ "${1:-}" == "--config" ]]; then
-  if [[ $# -lt 2 || -z "$2" ]]; then
-    echo "[start-gemma] ERROR: --config requires a YAML file path" >&2
-    exit 2
-  fi
-  export GEMMA_CONFIG="$2"
-  shift 2
-fi
+CLI_ARGS=()
+EXTRA_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --config|--host|--port)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "[start-gemma] ERROR: $1 requires a value" >&2
+        exit 2
+      fi
+      CLI_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --)
+      shift
+      EXTRA_ARGS+=("$@")
+      break
+      ;;
+    *)
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
 
-# Resolve and validate YAML + env overrides in one step before mapfile so
-# validation failures (exit 2) abort immediately with stderr diagnostics.
-RAW="$(python3 "$SCRIPT_DIR/overlay_config.py" --print-server-lines)"
+# Resolve and validate CLI > env > YAML/fallback in one step so exit 2 aborts immediately.
+RAW="$(python3 "$SCRIPT_DIR/overlay_config.py" --print-server-lines ${CLI_ARGS[@]+"${CLI_ARGS[@]}"})"
 mapfile -t CFG <<< "$RAW"
 
 # Log resolved launch parameters to stderr so stdout stays pure for callers.
-echo "[start-gemma] server_bin=${CFG[0]} model=${CFG[1]} alias=${CFG[2]} bind=${CFG[3]}:${CFG[4]} ctx=${CFG[5]} ngl=${CFG[6]} reasoning=${CFG[7]} extra=($*)" >&2
+echo "[start-gemma] server_bin=${CFG[0]} model=${CFG[1]} alias=${CFG[2]} bind=${CFG[3]}:${CFG[4]} ctx=${CFG[5]} ngl=${CFG[6]} reasoning=${CFG[7]} extra=(${EXTRA_ARGS[*]-})" >&2
 
 exec "${CFG[0]}" \
   -hf "${CFG[1]}" \
@@ -30,4 +45,4 @@ exec "${CFG[0]}" \
   -c "${CFG[5]}" \
   --n-gpu-layers "${CFG[6]}" \
   --reasoning "${CFG[7]}" \
-  "$@"
+  ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

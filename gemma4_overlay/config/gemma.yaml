@@ -1,14 +1,11 @@
-# Default Gemma 4 server and client configuration for gemma4_overlay.
-# Precedence across scripts: CLI flags > GEMMA_* env vars > this YAML file.
-# On a separate robot host, override client.base_url via:
-#   export GEMMA_API_URL=http://<local-computer-lan-ip>:8080
+# Launch-invariant Gemma 4 server and client configuration for gemma4_overlay.
+# Host and port are launch-time parameters passed via CLI (--host, --port,
+# --base-url) or GEMMA_* env vars; only static defaults live here.
 
 server:
   binary: "llama-server"
   hf_model: "ggml-org/gemma-4-12B-it-GGUF:Q4_0"
   alias: "local-gemma"
-  bind_host: "0.0.0.0"
-  port: 8080
   context_length: 32768
   # -1 offloads all model layers to GPU when supported by llama-server.
   n_gpu_layers: -1
@@ -19,7 +16,6 @@ server:
     - "auto"
 
 client:
-  base_url: "http://127.0.0.1:8080"
   model: "local-gemma"
   timeout_s: 180.0
   health_timeout_s: 2.0
