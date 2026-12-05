@@ -43,6 +43,12 @@ source install/setup.bash
 ros2 launch grasp_overlay grasp_lan.launch.py arm_mode:=base_fixed dry_run:=true
 ```
 
+## Run offline unit tests
+```bash
+PYTHONPATH=grasp_overlay python3 -m unittest discover -s grasp_overlay/tests -v
+PYTHONPATH=gemma4_overlay python3 -m unittest discover -s gemma4_overlay/tests -v
+```
+
 ## Privacy / LAN‑only
 No cloud APIs, telemetry, or runtime model downloads in this code. The stock
 Yahboom `largemodel` cloud path (Aliyun/Baidu/Dify) is deliberately **not** used;

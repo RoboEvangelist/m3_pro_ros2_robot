@@ -71,7 +71,7 @@ selection** — the target comes from the prompt + image.
 
 ## Run the tests (no hardware, no install)
 
-Uses the standard-library `unittest` — nothing to install, on the Mac or the
+Uses the standard-library `unittest` — nothing to install, on any workstation or the
 Jetson. ROS 2 tooling (`colcon test` / ament) also discovers these tests.
 
 ```bash
