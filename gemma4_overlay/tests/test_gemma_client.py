@@ -9,7 +9,7 @@ if str(TESTS_DIR) not in sys.path:
 
 import helpers  # noqa: E402
 from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
-from overlay_config import load_pipeline_yaml, resolve_server_settings  # noqa: E402
+from overlay_config import load_gemma_yaml, load_pipeline_yaml, resolve_server_settings  # noqa: E402
 
 
 class GemmaConfigTests(unittest.TestCase):
@@ -101,45 +101,57 @@ class GemmaClientTests(unittest.TestCase):
 
 class OverlayConfigTests(unittest.TestCase):
     def test_default_yaml_configs_load_and_validate(self):
+        raw_gemma = load_gemma_yaml(environ={})
+        self.assertNotIn("bind_host", raw_gemma["server"])
+        self.assertNotIn("port", raw_gemma["server"])
+        self.assertNotIn("base_url", raw_gemma["client"])
+
         srv = resolve_server_settings(environ={})
         self.assertEqual(srv["alias"], "local-gemma")
+        self.assertEqual(srv["bind_host"], "0.0.0.0")
         self.assertEqual(srv["port"], 8080)
+
         pipe = load_pipeline_yaml(environ={})
-        self.assertIn(pipe["default_language"], pipe["languages"])
+        self.assertNotIn("service", pipe)
+        self.assertNotIn("default_language", pipe)
+        self.assertNotIn("index", pipe["camera"])
+        self.assertIn("en", pipe["languages"])
 
     def test_custom_yaml_overrides_and_validation_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             gemma_yml = Path(tmp) / "gemma.yaml"
             gemma_yml.write_text(
                 "server:\n  binary: llama-server\n  hf_model: org/m:Q8_0\n  alias: custom-a\n"
-                "  bind_host: 127.0.0.1\n  port: 9091\n  context_length: 4096\n"
-                "  n_gpu_layers: 12\n  reasoning: auto\n  allowed_reasoning: [on, off, auto]\n"
-                "client:\n  base_url: http://127.0.0.1:9091\n  model: custom-a\n"
+                "  context_length: 4096\n  n_gpu_layers: 12\n  reasoning: auto\n  allowed_reasoning: [on, off, auto]\n"
+                "client:\n  model: custom-a\n"
                 "  timeout_s: 30\n  health_timeout_s: 1\n  models_timeout_s: 2\n"
                 "  startup_timeout_s: 10\n  poll_interval_s: 0.2\n  temperature: 0.1\n  max_tokens: 64\n"
                 "  endpoints:\n    health: /health\n    models: /v1/models\n    chat: /v1/chat/completions\n",
                 encoding="utf-8",
             )
-            cfg = GemmaConfig.from_env(environ={}, config_path=gemma_yml).validate()
+            cfg = GemmaConfig.from_env(environ={}, config_path=gemma_yml, base_url="http://127.0.0.1:9091").validate()
             self.assertEqual(cfg.base_url, "http://127.0.0.1:9091")
             self.assertEqual(cfg.model, "custom-a")
             self.assertEqual(cfg.max_tokens, 64)
+            srv = resolve_server_settings(config_path=gemma_yml, environ={}, bind_host="127.0.0.1", port=9091)
+            self.assertEqual((srv["bind_host"], srv["port"]), ("127.0.0.1", 9091))
 
             pipe_yml = Path(tmp) / "pipe.yaml"
             pipe_yml.write_text(
-                "default_language: fr\ncamera:\n  index: 1\n  width: 320\n  height: 240\n"
-                "  warmup_frames: 1\n  warmup_delay_s: 0.0\n  flush_frames: 1\n"
+                "camera:\n  width: 320\n  height: 240\n  warmup_frames: 1\n  warmup_delay_s: 0.0\n  flush_frames: 1\n"
                 "paths:\n  oneshot_frame: /tmp/a.png\n  oneshot_wav: /tmp/a.wav\n"
                 "  service_frame: /tmp/b.png\n  service_wav: /tmp/b.wav\n"
-                "service:\n  bind_host: 127.0.0.1\n  port: 8780\n"
                 "audio:\n  channels: 1\n  sample_width_bytes: 2\n  players: [aplay]\n"
                 "languages:\n  fr:\n    voice: /tmp/fr.onnx\n    prompt: Bonjour\n",
                 encoding="utf-8",
             )
-            self.assertEqual(load_pipeline_yaml(config_path=pipe_yml)["service"]["port"], 8780)
+            self.assertEqual(load_pipeline_yaml(config_path=pipe_yml)["camera"]["width"], 320)
 
+            for bad_port in (0, 70000):
+                with self.assertRaises(ValueError):
+                    resolve_server_settings(config_path=gemma_yml, environ={}, port=bad_port)
             bad_yml = Path(tmp) / "bad.yaml"
-            bad_yml.write_text("server:\n  port: 0\n", encoding="utf-8")
+            bad_yml.write_text("server:\n  context_length: 0\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 resolve_server_settings(config_path=bad_yml, environ={})
             with self.assertRaises(ValueError):
