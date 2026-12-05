@@ -42,7 +42,7 @@ class GemmaConfigTests(unittest.TestCase):
 
     def test_resolve_cli_base_url_variants(self):
         self.assertIsNone(resolve_cli_base_url())
-        self.assertEqual(resolve_cli_base_url("http://10.0.0.2:7000"), "http://10.0.0.2:7000")
+        self.assertEqual(resolve_cli_base_url("http://127.0.0.9:7000"), "http://127.0.0.9:7000")
         self.assertEqual(resolve_cli_base_url(host="127.0.0.2"), "http://127.0.0.2:8080")
         self.assertEqual(resolve_cli_base_url(port=9090), "http://127.0.0.1:9090")
         self.assertEqual(resolve_cli_base_url(host="127.0.0.2", port=9090), "http://127.0.0.2:9090")
