@@ -18,6 +18,7 @@ if str(TESTS_DIR) not in sys.path:
 import helpers  # noqa: E402
 from helpers import OVERLAY_DIR, START_SCRIPT  # noqa: E402
 import see_and_speak  # noqa: E402
+import see_and_speak_service  # noqa: E402
 
 
 class StartGemmaScriptTests(unittest.TestCase):
@@ -69,6 +70,24 @@ class StartGemmaScriptTests(unittest.TestCase):
         argv = self._run_with_stub(cli_args=("--offline", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"))
         self.assertEqual(argv[-7:], ["--offline", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"])
 
+    def test_startup_log_and_validation_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake_llama_server.py"
+            stub.write_text("#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            stub.chmod(0o755)
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith("GEMMA_")}
+            ok = subprocess.run([str(START_SCRIPT)], env={**base_env, "GEMMA_SERVER_BIN": str(stub)}, capture_output=True, text=True, check=True)
+            self.assertIn("[start-gemma] ", ok.stderr)
+            self.assertIn("bind=0.0.0.0:8080", ok.stderr)
+            self.assertIsInstance(json.loads(ok.stdout), list)
+
+            for bad in [{"GEMMA_PORT": "abc"}, {"GEMMA_CTX": "0"}, {"GEMMA_REASONING": "invalid"}, {"GEMMA_SERVER_BIN": "/nonexistent/llama-server"}]:
+                env = {**base_env, "GEMMA_SERVER_BIN": str(stub), **bad}
+                with self.subTest(bad=bad):
+                    proc = subprocess.run([str(START_SCRIPT)], env=env, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 2)
+                    self.assertIn("ERROR:", proc.stderr)
+
 
 class DescribeFrameTests(unittest.TestCase):
     def test_describe_frame_sends_multimodal_payload(self):
@@ -105,6 +124,29 @@ class DescribeFrameTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     see_and_speak.describe_frame(img.name, "hi")
             self.assertIn("Gemma unreachable", str(ctx.exception))
+
+
+class SeeAndSpeakReuseTests(unittest.TestCase):
+    def test_validate_only_and_service_shared_metrics(self):
+        self.assertIs(see_and_speak_service.LANGUAGES, see_and_speak.LANGUAGES)
+        val_t = helpers.RecordingTransport((200, {"status": "ok"}), (200, {"data": [{"id": "local-gemma"}]}))
+        with mock.patch.object(see_and_speak, "urlopen", side_effect=val_t):
+            see_and_speak.main(["--validate-only"])
+        self.assertEqual(len(val_t.calls), 2)
+
+        svc_t = helpers.RecordingTransport((200, {
+            "choices": [{"message": {"content": " Blue mat. "}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 3},
+            "timings": {"predicted_per_second": 51.0},
+        }))
+        with tempfile.NamedTemporaryFile(suffix=".png") as img:
+            img.write(helpers.make_solid_rect_png(8, 8))
+            img.flush()
+            with mock.patch.object(see_and_speak_service, "urlopen", side_effect=svc_t):
+                res = see_and_speak_service.describe_with_metrics(img.name, "What do you see?")
+        self.assertEqual(res.text, "Blue mat.")
+        self.assertTrue(res.trace_id)
+        self.assertEqual(res.to_metrics()["predicted_per_second"], 51.0)
 
 
 @unittest.skipUnless(os.environ.get("RUN_GEMMA_SMOKE") == "1", "Set RUN_GEMMA_SMOKE=1 for live server smoke test")
