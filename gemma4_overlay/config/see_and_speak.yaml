@@ -1,10 +1,8 @@
-# Default camera, scratch I/O, TTS, and prompt configuration for see_and_speak.
+# Launch-invariant camera, scratch I/O, TTS, and prompt config for see_and_speak.
+# Runtime host, port, camera index, and language are passed via CLI flags.
 # Override path at runtime via --config or SEE_AND_SPEAK_CONFIG.
 
-default_language: "en"
-
 camera:
-  index: 0
   width: 640
   height: 480
   # Discard initial UVC frames so auto-exposure and white balance settle.
@@ -18,11 +16,6 @@ paths:
   oneshot_wav: "/tmp/see_and_speak.wav"
   service_frame: "/tmp/svc_frame.png"
   service_wav: "/tmp/svc_out.wav"
-
-service:
-  # Loopback only; handler has no authentication.
-  bind_host: "127.0.0.1"
-  port: 8770
 
 audio:
   channels: 1
