@@ -1,0 +1,48 @@
+# Default camera, scratch I/O, TTS, and prompt configuration for see_and_speak.
+# Override path at runtime via --config or SEE_AND_SPEAK_CONFIG.
+
+default_language: "en"
+
+camera:
+  index: 0
+  width: 640
+  height: 480
+  # Discard initial UVC frames so auto-exposure and white balance settle.
+  warmup_frames: 10
+  warmup_delay_s: 0.05
+  # Flush buffered V4L2 frames before grabbing in the persistent daemon.
+  flush_frames: 3
+
+paths:
+  oneshot_frame: "/tmp/seewhat.png"
+  oneshot_wav: "/tmp/see_and_speak.wav"
+  service_frame: "/tmp/svc_frame.png"
+  service_wav: "/tmp/svc_out.wav"
+
+service:
+  # Loopback only; handler has no authentication.
+  bind_host: "127.0.0.1"
+  port: 8770
+
+audio:
+  channels: 1
+  sample_width_bytes: 2
+  players:
+    - "paplay"
+    - "aplay"
+
+languages:
+  en:
+    voice: "/home/jetson/MODELS/tts/en_gb/en_GB-cori-high.onnx"
+    prompt: >-
+      You are a robot's eyes. Look at this camera image and describe what
+      you see in 2-3 short, natural spoken sentences. Be concrete about
+      objects, people, and the setting. Reply ONLY in English. Do not
+      mention that it is an image or a photo.
+  es:
+    voice: "/home/jetson/MODELS/tts/es/es_ES-davefx-medium.onnx"
+    prompt: >-
+      Eres los ojos de un robot. Mira esta imagen de la cámara y describe
+      lo que ves en 2 o 3 frases cortas y naturales, como si hablaras. Sé
+      concreto sobre los objetos, las personas y el entorno. Responde
+      ÚNICAMENTE en español. No menciones que es una imagen o una foto.
