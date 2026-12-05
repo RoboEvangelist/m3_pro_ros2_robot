@@ -26,6 +26,7 @@ Keep it loopback-only; do not expose it on 0.0.0.0 without adding auth.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -42,12 +43,17 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+from overlay_config import load_gemma_yaml, load_pipeline_yaml  # noqa: E402
 from see_and_speak import LANGUAGES  # noqa: E402
 
-GEMMA_URL = os.environ.get("GEMMA_API_URL", "http://127.0.0.1:8080") + "/v1/chat/completions"
-GEMMA_MODEL = os.environ.get("GEMMA_MODEL", "local-gemma")
-FRAME_PATH = "/tmp/svc_frame.png"
-WAV_PATH = "/tmp/svc_out.wav"
+_CLIENT_CFG = load_gemma_yaml()["client"]
+_PIPE_CFG = load_pipeline_yaml()
+_DEFAULT_GEMMA = GemmaConfig.from_env()
+
+GEMMA_URL = _DEFAULT_GEMMA.chat_url
+GEMMA_MODEL = _DEFAULT_GEMMA.model
+FRAME_PATH = str(_PIPE_CFG["paths"]["service_frame"])
+WAV_PATH = str(_PIPE_CFG["paths"]["service_wav"])
 
 
 def now():
@@ -57,29 +63,38 @@ def now():
 class Engine:
     """Holds the resident camera handle and Piper voices."""
 
-    def __init__(self, camera_index, use_cuda):
+    def __init__(self, camera_index, use_cuda, pipe_cfg=None, gemma_url=None, gemma_model=None):
+        # Lazy imports allow --validate-only and unit tests to run off-robot.
         import cv2
         self.cv2 = cv2
+        # ThreadingHTTPServer handles requests concurrently; lock protects camera & WAV I/O.
         self.lock = threading.Lock()
         self.use_cuda = use_cuda
+        self.pipe_cfg = pipe_cfg or _PIPE_CFG
+        self.languages = self.pipe_cfg["languages"]
+        self.frame_path = str(self.pipe_cfg["paths"]["service_frame"])
+        self.wav_path = str(self.pipe_cfg["paths"]["service_wav"])
+        self.gemma_url = gemma_url
+        self.gemma_model = gemma_model
         self.voices = {}  # lang -> PiperVoice
 
+        cam_cfg = self.pipe_cfg["camera"]
         t0 = now()
         self.cap = cv2.VideoCapture(camera_index)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open camera {camera_index}")
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        # one-time warm-up so auto-exposure settles
-        for _ in range(10):
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(cam_cfg["width"]))
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(cam_cfg["height"]))
+        # One-time warm-up so auto-exposure settles before serving requests.
+        for _ in range(int(cam_cfg["warmup_frames"])):
             self.cap.read()
-            time.sleep(0.05)
+            time.sleep(float(cam_cfg["warmup_delay_s"]))
         self.cam_init_s = now() - t0
 
         # preload all voices once
         import piper
         t1 = now()
-        for lang, cfg in LANGUAGES.items():
+        for lang, cfg in self.languages.items():
             vp = cfg["voice"]
             if os.path.isfile(vp):
                 self.voices[lang] = piper.PiperVoice.load(
@@ -91,44 +106,48 @@ class Engine:
 
     def grab(self):
         """Grab a fresh frame from the already-open camera (flush buffered frames)."""
+        flush_n = int(self.pipe_cfg["camera"]["flush_frames"])
         with self.lock:
             frame = None
-            for _ in range(3):  # flush stale buffered frames
+            # Drain stale V4L2 ring-buffer frames queued since the previous request.
+            for _ in range(flush_n):
                 ok, frame = self.cap.read()
                 if not ok:
                     frame = None
             if frame is None:
                 raise RuntimeError("camera returned no frame")
-            self.cv2.imwrite(FRAME_PATH, frame)
-        return FRAME_PATH
+            self.cv2.imwrite(self.frame_path, frame)
+        return self.frame_path
 
     def synth(self, lang, text):
         voice = self.voices.get(lang)
         if voice is None:
             raise RuntimeError(f"voice for lang '{lang}' not loaded")
+        audio_cfg = self.pipe_cfg["audio"]
         with self.lock:
-            with wave.open(WAV_PATH, "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
+            with wave.open(self.wav_path, "wb") as w:
+                w.setnchannels(int(audio_cfg["channels"]))
+                w.setsampwidth(int(audio_cfg["sample_width_bytes"]))
                 w.setframerate(voice.config.sample_rate)
                 voice.synthesize(text, w)
-        return WAV_PATH
+        return self.wav_path
 
 
-def describe_with_metrics(image_path, prompt, timeout=180):
-    cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL, timeout_s=timeout)
+def describe_with_metrics(image_path, prompt, timeout=None, *, base_url=None, model=None):
+    eff_timeout = float(_CLIENT_CFG["timeout_s"]) if timeout is None else float(timeout)
+    cfg = GemmaConfig(base_url=base_url or GEMMA_URL, model=model or GEMMA_MODEL, timeout_s=eff_timeout)
     return GemmaClient(cfg, transport=urlopen).describe_image(image_path, prompt)
 
 
-def describe(image_path, prompt, timeout=180):
+def describe(image_path, prompt, timeout=None):
     return describe_with_metrics(image_path, prompt, timeout=timeout).text
 
 
-def play(wav_path):
-    if subprocess.run(["which", "paplay"], capture_output=True).returncode == 0:
-        subprocess.run(["paplay", wav_path], check=False)
-    else:
-        subprocess.run(["aplay", wav_path], check=False)
+def play(wav_path, players=None):
+    for cmd in (players or _PIPE_CFG["audio"]["players"]):
+        if shutil.which(cmd):
+            subprocess.run([cmd, wav_path], check=False)
+            return
 
 
 ENGINE = None  # set in main
@@ -156,19 +175,20 @@ class Handler(BaseHTTPRequestHandler):
                              "voices": list(ENGINE.voices)})
             return
         if u.path == "/seeandspeak":
-            lang = q.get("lang", ["en"])[0]
+            langs = ENGINE.languages
+            lang = q.get("lang", [ENGINE.pipe_cfg["default_language"]])[0]
             custom_prompt = q.get("prompt", [None])[0]
             speak = q.get("speak", ["1"])[0] != "0"
             try:
-                if not custom_prompt and lang not in LANGUAGES:
-                    raise ValueError(f"Unsupported lang {lang!r}; choose from {sorted(LANGUAGES)}")
-                prompt = custom_prompt or LANGUAGES[lang]["prompt"]
+                if not custom_prompt and lang not in langs:
+                    raise ValueError(f"Unsupported lang {lang!r}; choose from {sorted(langs)}")
+                prompt = custom_prompt or langs[lang]["prompt"]
                 t = {}
-                s = now(); ENGINE.grab(); t["grab_s"] = round(now() - s, 3)
-                s = now(); res = describe_with_metrics(FRAME_PATH, prompt); t["describe_s"] = round(now() - s, 3)
+                s = now(); frame = ENGINE.grab(); t["grab_s"] = round(now() - s, 3)
+                s = now(); res = describe_with_metrics(frame, prompt, base_url=ENGINE.gemma_url, model=ENGINE.gemma_model); t["describe_s"] = round(now() - s, 3)
                 if speak:
-                    s = now(); ENGINE.synth(lang, res.text); t["synth_s"] = round(now() - s, 3)
-                    s = now(); play(WAV_PATH); t["play_s"] = round(now() - s, 3)
+                    s = now(); wav = ENGINE.synth(lang, res.text); t["synth_s"] = round(now() - s, 3)
+                    s = now(); play(wav, players=ENGINE.pipe_cfg["audio"]["players"]); t["play_s"] = round(now() - s, 3)
                 t["total_s"] = round(sum(t.values()), 3)
                 self._json(200, {"text": res.text, "lang": lang, "trace_id": res.trace_id,
                                  "timings": t, "model_metrics": res.to_metrics()})
@@ -183,22 +203,38 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv=None):
     global ENGINE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--config", default=None, help="Path to see_and_speak.yaml override")
+    ap.add_argument("--gemma-config", default=None, help="Path to gemma.yaml override")
+    ap.add_argument("--base-url", default=None, help="Override Gemma server base URL")
+    ap.add_argument("--model", default=None, help="Override Gemma model alias")
+    ap.add_argument("--camera", type=int, default=None, help="Override UVC camera index")
+    ap.add_argument("--port", type=int, default=None, help="Override local HTTP port")
     ap.add_argument("--use-cuda", action="store_true")
     ap.add_argument("--validate-only", action="store_true",
                     help="verify Gemma endpoint and model readiness, then exit")
     args = ap.parse_args(argv)
 
+    if args.gemma_config:
+        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config)
+        eff_url, eff_model = args.base_url or g_cfg.chat_url, args.model or g_cfg.model
+    else:
+        eff_url, eff_model = args.base_url or GEMMA_URL, args.model or GEMMA_MODEL
+
     if args.validate_only:
-        cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL)
+        cfg = GemmaConfig(base_url=eff_url, model=eff_model)
         models = GemmaClient(cfg, transport=urlopen).validate_ready()
         print(f"[svc] validated {cfg.base_url} (model={cfg.model}, advertised={models})", flush=True)
         return
 
-    ENGINE = Engine(args.camera, args.use_cuda)
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"[svc] listening on http://127.0.0.1:{args.port} "
+    pipe_cfg = load_pipeline_yaml(args.config) if args.config else _PIPE_CFG
+    cam_idx = int(pipe_cfg["camera"]["index"]) if args.camera is None else args.camera
+    svc_host = str(pipe_cfg["service"]["bind_host"])
+    svc_port = int(pipe_cfg["service"]["port"]) if args.port is None else args.port
+
+    ENGINE = Engine(cam_idx, args.use_cuda, pipe_cfg=pipe_cfg, gemma_url=eff_url, gemma_model=eff_model)
+    # Bind strictly to loopback (default 127.0.0.1) because the HTTP API has no auth.
+    srv = ThreadingHTTPServer((svc_host, svc_port), Handler)
+    print(f"[svc] listening on http://{svc_host}:{svc_port} "
           f"(endpoints: /seeandspeak, /health)", flush=True)
     try:
         srv.serve_forever()

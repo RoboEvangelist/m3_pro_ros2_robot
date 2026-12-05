@@ -141,11 +141,12 @@ curl -s http://127.0.0.1:8080/v1/models | head -c 200
 python3 gemma_client.py --validate
 ```
 
-`start-gemma.sh` reads optional environment overrides (`GEMMA_HF_MODEL`,
+`start-gemma.sh` reads defaults from `config/gemma.yaml`, accepts a leading
+`--config <path>` and optional environment overrides (`GEMMA_HF_MODEL`,
 `GEMMA_ALIAS`, `GEMMA_BIND_HOST`, `GEMMA_PORT`, `GEMMA_CTX`, `GEMMA_NGL`,
-`GEMMA_REASONING`, `GEMMA_SERVER_BIN`) and forwards extra CLI flags (such as
-`--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache VRAM usage on
-tighter GPUs).
+`GEMMA_REASONING`, `GEMMA_SERVER_BIN`, `GEMMA_CONFIG`), and forwards extra CLI
+flags (such as `--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache
+VRAM usage on tighter GPUs).
 
 ### 2. See and speak (one-shot)
 Runs on the Jetson. Captures a frame, asks Gemma 4, speaks the answer with Piper:
@@ -158,6 +159,7 @@ python3 see_and_speak.py --lang es             # answer in Spanish
 python3 see_and_speak.py --prompt "How many adults do you see?"
 python3 see_and_speak.py --no-speak            # print only, no audio
 python3 see_and_speak.py --validate-only       # check Gemma server & model alias
+python3 see_and_speak.py --base-url http://127.0.0.1:8080 --config config/see_and_speak.yaml
 ```
 
 ### 3. See and speak (persistent service — faster)
@@ -225,6 +227,9 @@ ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
 
 | File | Where it runs | Purpose |
 |------|---------------|---------|
+| `config/gemma.yaml` | shared | Default server, endpoint, timeout, and sampling config |
+| `config/see_and_speak.yaml` | Jetson | Default camera, `/tmp` scratch paths, TTS voices, and prompts |
+| `overlay_config.py` | shared | YAML config loader/validator (`CLI > env > YAML`) |
 | `start-gemma.sh` | model server | Launch Gemma 4 12B (llama-server :8080) |
 | `gemma_client.py` | shared | Validatable, observable llama-server client + `--validate` CLI |
 | `see_and_speak.py` | Jetson | One-shot: camera → Gemma 4 → Piper → speaker |
