@@ -64,9 +64,10 @@ class RecordingTransport:
 @contextlib.contextmanager
 def running_gemma_server(extra_args=("--offline",), extra_env=None, on_event=None):
     port = free_local_port()
-    env = dict(os.environ, GEMMA_BIND_HOST="127.0.0.1", GEMMA_PORT=str(port), **(extra_env or {}))
+    env = dict(os.environ, **(extra_env or {}))
+    cmd = [str(START_SCRIPT), "--host", "127.0.0.1", "--port", str(port), *extra_args]
     with tempfile.TemporaryFile(mode="w+") as log_f:
-        proc = subprocess.Popen([str(START_SCRIPT), *extra_args], env=env, stdout=log_f, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, env=env, stdout=log_f, stderr=subprocess.STDOUT)
         client = GemmaClient(GemmaConfig(base_url=f"http://127.0.0.1:{port}"), on_event=on_event)
 
         def _abort():

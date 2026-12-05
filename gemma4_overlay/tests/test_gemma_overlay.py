@@ -96,17 +96,19 @@ class StartGemmaScriptTests(unittest.TestCase):
             yml = Path(tmp) / "custom_gemma.yaml"
             yml.write_text(
                 f"server:\n  binary: {stub}\n  hf_model: org/yaml:Q4_0\n  alias: yaml-gemma\n"
-                "  bind_host: 127.0.0.1\n  port: 9191\n  context_length: 2048\n"
-                "  n_gpu_layers: 10\n  reasoning: auto\n  allowed_reasoning: [on, off, auto]\n"
-                "client:\n  base_url: http://127.0.0.1:9191\n  model: yaml-gemma\n"
+                "  context_length: 2048\n  n_gpu_layers: 10\n  reasoning: auto\n  allowed_reasoning: [on, off, auto]\n"
+                "client:\n  model: yaml-gemma\n"
                 "  endpoints:\n    health: /health\n    models: /v1/models\n    chat: /v1/chat/completions\n",
                 encoding="utf-8",
             )
             base_env = {k: v for k, v in os.environ.items() if not k.startswith("GEMMA_")}
             from_yaml = subprocess.run([str(START_SCRIPT), "--config", str(yml)], env=base_env, capture_output=True, text=True, check=True)
-            self.assertEqual(json.loads(from_yaml.stdout), ["-hf", "org/yaml:Q4_0", "--alias", "yaml-gemma", "--host", "127.0.0.1", "--port", "9191", "-c", "2048", "--n-gpu-layers", "10", "--reasoning", "auto"])
-            env_wins = subprocess.run([str(START_SCRIPT), "--config", str(yml)], env={**base_env, "GEMMA_PORT": "9292"}, capture_output=True, text=True, check=True)
-            self.assertIn("9292", json.loads(env_wins.stdout))
+            self.assertEqual(json.loads(from_yaml.stdout), ["-hf", "org/yaml:Q4_0", "--alias", "yaml-gemma", "--host", "0.0.0.0", "--port", "8080", "-c", "2048", "--n-gpu-layers", "10", "--reasoning", "auto"])
+            env_wins = subprocess.run([str(START_SCRIPT), "--config", str(yml)], env={**base_env, "GEMMA_BIND_HOST": "127.0.0.1", "GEMMA_PORT": "9292"}, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(env_wins.stdout)[4:8], ["--host", "127.0.0.1", "--port", "9292"])
+            cli_wins = subprocess.run([str(START_SCRIPT), "--config", str(yml), "--host", "127.0.0.1", "--port", "9393", "--offline"], env={**base_env, "GEMMA_BIND_HOST": "0.0.0.0", "GEMMA_PORT": "9292"}, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(cli_wins.stdout)[4:8], ["--host", "127.0.0.1", "--port", "9393"])
+            self.assertEqual(json.loads(cli_wins.stdout)[-1], "--offline")
 
 
 class DescribeFrameTests(unittest.TestCase):
