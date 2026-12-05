@@ -1,43 +1,33 @@
 #!/bin/bash
 set -euo pipefail
 
-SERVER_BIN="${GEMMA_SERVER_BIN:-llama-server}"
-MODEL="${GEMMA_HF_MODEL:-ggml-org/gemma-4-12B-it-GGUF:Q4_0}"
-ALIAS="${GEMMA_ALIAS:-local-gemma}"
-HOST="${GEMMA_BIND_HOST:-0.0.0.0}"
-PORT="${GEMMA_PORT:-8080}"
-CTX="${GEMMA_CTX:-32768}"
-NGL="${GEMMA_NGL:--1}"
-REASONING="${GEMMA_REASONING:-off}"
+# Launch llama-server with defaults from config/gemma.yaml, overridden by
+# GEMMA_* env vars and optional leading --config <path> / trailing CLI flags.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if ! [[ "$PORT" =~ ^[1-9][0-9]*$ ]]; then
-  echo "[start-gemma] ERROR: GEMMA_PORT must be a positive integer, got '$PORT'" >&2
-  exit 2
-fi
-if ! [[ "$CTX" =~ ^[1-9][0-9]*$ ]]; then
-  echo "[start-gemma] ERROR: GEMMA_CTX must be a positive integer, got '$CTX'" >&2
-  exit 2
-fi
-case "$REASONING" in
-  on|off|auto) ;;
-  *)
-    echo "[start-gemma] ERROR: GEMMA_REASONING must be on|off|auto, got '$REASONING'" >&2
+if [[ "${1:-}" == "--config" ]]; then
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "[start-gemma] ERROR: --config requires a YAML file path" >&2
     exit 2
-    ;;
-esac
-if ! command -v "$SERVER_BIN" >/dev/null 2>&1; then
-  echo "[start-gemma] ERROR: server binary not found: $SERVER_BIN" >&2
-  exit 2
+  fi
+  export GEMMA_CONFIG="$2"
+  shift 2
 fi
 
-echo "[start-gemma] server_bin=$SERVER_BIN model=$MODEL alias=$ALIAS bind=$HOST:$PORT ctx=$CTX ngl=$NGL reasoning=$REASONING extra=($*)" >&2
+# Resolve and validate YAML + env overrides in one step before mapfile so
+# validation failures (exit 2) abort immediately with stderr diagnostics.
+RAW="$(python3 "$SCRIPT_DIR/overlay_config.py" --print-server-lines)"
+mapfile -t CFG <<< "$RAW"
 
-exec "$SERVER_BIN" \
-  -hf "$MODEL" \
-  --alias "$ALIAS" \
-  --host "$HOST" \
-  --port "$PORT" \
-  -c "$CTX" \
-  --n-gpu-layers "$NGL" \
-  --reasoning "$REASONING" \
+# Log resolved launch parameters to stderr so stdout stays pure for callers.
+echo "[start-gemma] server_bin=${CFG[0]} model=${CFG[1]} alias=${CFG[2]} bind=${CFG[3]}:${CFG[4]} ctx=${CFG[5]} ngl=${CFG[6]} reasoning=${CFG[7]} extra=($*)" >&2
+
+exec "${CFG[0]}" \
+  -hf "${CFG[1]}" \
+  --alias "${CFG[2]}" \
+  --host "${CFG[3]}" \
+  --port "${CFG[4]}" \
+  -c "${CFG[5]}" \
+  --n-gpu-layers "${CFG[6]}" \
+  --reasoning "${CFG[7]}" \
   "$@"
