@@ -13,8 +13,10 @@ m3_pro_ros2_robot/
 
 ## gemma4_overlay — see & speak (fully on‑device)
 Camera → **Gemma 4** VLM (llama.cpp, on a LAN model server) → **Piper** TTS →
-speaker. One‑shot (`see_and_speak.py`) and a persistent service. A loose script
-collection (not an ament package). See `gemma4_overlay/README.md`.
+speaker. One‑shot (`see_and_speak.py`) and a persistent service sharing a
+validatable, traced client (`gemma_client.py`), launch‑invariant YAML configs
+(`gemma4_overlay/config/`), and offline unit + live smoke tests. See
+`gemma4_overlay/README.md`.
 
 ## grasp_overlay — prompt‑driven grasping (ament_python package)
 Natural language ("grab the green block") → local intent (Gemma) → open‑vocab /
@@ -47,6 +49,8 @@ ros2 launch grasp_overlay grasp_lan.launch.py arm_mode:=base_fixed dry_run:=true
 ```bash
 PYTHONPATH=grasp_overlay python3 -m unittest discover -s grasp_overlay/tests -v
 PYTHONPATH=gemma4_overlay python3 -m unittest discover -s gemma4_overlay/tests -v
+# Optional live server GPU smoke test (when llama-server + cached weights exist):
+RUN_GEMMA_SMOKE=1 PYTHONPATH=gemma4_overlay python3 -m unittest discover -s gemma4_overlay/tests -v
 ```
 
 ## Privacy / LAN‑only

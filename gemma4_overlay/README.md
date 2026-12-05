@@ -79,9 +79,11 @@ committed to this repo.
   `~/.local/bin`), built with GPU acceleration (CUDA, Metal, Vulkan, or ROCm)
   and OpenSSL (`-DLLAMA_OPENSSL=ON`) for `-hf` Hugging Face downloads. See the
   [llama.cpp build docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
+- Python 3.10 + `PyYAML` (`python3-yaml`, preinstalled on Ubuntu / ROS 2 Humble)
+  to load `config/gemma.yaml`.
 
 **On the Jetson NX (robot):**
-- JetPack 6.x (L4T r36), Python 3.10.
+- JetPack 6.x (L4T r36), Python 3.10, and `PyYAML` (`python3-yaml`).
 - Piper, opencv, onnxruntime comes with the yahboom M3 Pro ROS2 robot already
 - A UVC camera at `/dev/video0` and a working PulseAudio output (`paplay`).
 - Piper voice models downloaded locally (see "File locations").
@@ -131,6 +133,13 @@ Audio and frame files live in `/tmp` and are intentionally **not** committed.
 
 ## Running the local programs
 
+`config/gemma.yaml` and `config/see_and_speak.yaml` store only **launch-invariant**
+defaults (model repo/alias, context length, timeouts, sampling params, endpoint
+paths, camera resolution/warmup, scratch `/tmp` paths, audio format, and
+voice/prompt templates). Launch-time targets (`--host`, `--port`, `--base-url`,
+`--camera`, `--lang`, `--prompt`) are passed via CLI flags or `GEMMA_*` env vars
+(precedence: `CLI > env > YAML`).
+
 ### 1. Model-server computer — start Gemma 4 (llama.cpp)
 ```bash
 ./start-gemma.sh --host 0.0.0.0 --port 8080             # launch llama-server
@@ -143,7 +152,8 @@ python3 gemma_client.py --validate --host 127.0.0.1 --port 8080
 
 `start-gemma.sh` reads launch-invariant model/server defaults from
 `config/gemma.yaml`, accepts CLI launch arguments (`--host`, `--port`,
-`--config <path>`) plus optional environment overrides (`GEMMA_HF_MODEL`,
+`--config <path>`, and `--` to stop wrapper flag parsing) plus optional
+environment overrides (`GEMMA_HF_MODEL`,
 `GEMMA_ALIAS`, `GEMMA_BIND_HOST`, `GEMMA_PORT`, `GEMMA_CTX`, `GEMMA_NGL`,
 `GEMMA_REASONING`, `GEMMA_SERVER_BIN`, `GEMMA_CONFIG`), and forwards extra CLI
 flags (such as `--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache
@@ -160,6 +170,7 @@ python3 see_and_speak.py --lang es             # answer in Spanish
 python3 see_and_speak.py --prompt "How many adults do you see?"
 python3 see_and_speak.py --no-speak            # print only, no audio
 python3 see_and_speak.py --validate-only       # check Gemma server & model alias
+python3 see_and_speak.py --host <local-computer-lan-ip> --port 8080 --camera 0 --lang en
 python3 see_and_speak.py --base-url http://<local-computer-lan-ip>:8080 --lang en
 ```
 
@@ -167,10 +178,11 @@ python3 see_and_speak.py --base-url http://<local-computer-lan-ip>:8080 --lang e
 Keeps the camera open and the Piper voices loaded so each request skips ~7s of
 cold-start. Binds to **loopback only** (no auth — keep it that way).
 ```bash
-export GEMMA_API_URL=http://<local-computer-lan-ip>:8080
-python3 see_and_speak_service.py --port 8770 &
+python3 see_and_speak_service.py --validate-only --base-url http://<local-computer-lan-ip>:8080
+python3 see_and_speak_service.py --host 127.0.0.1 --port 8770 \
+  --base-url http://<local-computer-lan-ip>:8080 &
 
-# trigger:
+# trigger (JSON returns text, lang, trace_id, timings, and model_metrics):
 curl -s 'http://127.0.0.1:8770/seeandspeak?lang=en'
 curl -s 'http://127.0.0.1:8770/seeandspeak?prompt=What+is+on+the+TV%3F'
 curl -s 'http://127.0.0.1:8770/health'
@@ -224,6 +236,21 @@ ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
 
 ---
 
+## Run the tests
+
+All unit tests run offline using standard-library `unittest` + mocks (no
+camera, audio device, GPU, or network required). An opt-in smoke test launches
+`start-gemma.sh --offline` on an ephemeral loopback port to verify live vision
+inference and metrics:
+
+```bash
+cd gemma4_overlay
+PYTHONPATH=. python3 -m unittest discover -s tests -v              # 24 unit tests (+1 skipped)
+RUN_GEMMA_SMOKE=1 PYTHONPATH=. python3 -m unittest discover -s tests -v  # includes live GPU smoke
+```
+
+---
+
 ## Files in this repo
 
 | File | Where it runs | Purpose |
@@ -231,13 +258,18 @@ ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
 | `config/gemma.yaml` | shared | Launch-invariant model, endpoint, timeout, and sampling defaults |
 | `config/see_and_speak.yaml` | Jetson | Launch-invariant camera resolution, scratch paths, TTS voices, and prompts |
 | `overlay_config.py` | shared | YAML config loader/validator (`CLI > env > YAML`) |
-| `start-gemma.sh` | model server | Launch Gemma 4 12B (llama-server :8080) |
+| `start-gemma.sh` | model server | Launch Gemma 4 12B (`llama-server`, `--host`/`--port`/`--config`) |
 | `gemma_client.py` | shared | Validatable, observable llama-server client + `--validate` CLI |
 | `see_and_speak.py` | Jetson | One-shot: camera → Gemma 4 → Piper → speaker |
 | `see_and_speak_service.py` | Jetson | Persistent service (camera + voices stay resident) |
 | `bench_pipeline.py` | Jetson | Per-stage latency benchmark |
 | `bench_describe_compare.py` | model server | Compare two model endpoints on one image |
 | `run_gemma_robot.sh` | Jetson | Full robot bring-up (proxy + micro-ROS + largemodel) |
+| `tests/helpers.py` | dev/CI | Shared PNG generator, `RecordingTransport`, live server fixture |
+| `tests/test_gemma_client.py` | dev/CI | Unit tests for `GemmaConfig`, `GemmaClient`, and `overlay_config` |
+| `tests/test_gemma_overlay.py` | dev/CI | Unit tests for `start-gemma.sh`, `describe_frame`, and smoke test |
+| `tests/test_see_and_speak.py` | dev/CI | Offline unit tests for `see_and_speak.py` camera, TTS, play, CLI |
+| `tests/test_see_and_speak_service.py` | dev/CI | Offline unit tests for `Engine`, HTTP endpoints, and service CLI |
 
 ### Reference-only overlay (not required to run)
 `activate.py`, `gemma4_interface.py`, `patch_model_service.py`,
