@@ -1,13 +1,22 @@
 """Shared, observable, validatable client for the local llama.cpp Gemma server."""
 from __future__ import annotations
 
-import argparse, base64, json, os, time, uuid
+import argparse, base64, json, os, sys, time, uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Union
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from overlay_config import load_gemma_yaml  # noqa: E402
+
+_CLIENT_CFG = load_gemma_yaml()["client"]
+_ENDPOINTS = _CLIENT_CFG["endpoints"]
 
 EventSink = Optional[Callable[[dict], None]]
 _MIME_BY_SIG = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"))
@@ -29,33 +38,58 @@ def _http_err(exc: Exception, label: str) -> RuntimeError:
 @dataclass
 class GemmaConfig:
     """Validated configuration for connecting to a local llama.cpp Gemma server."""
-    base_url: str = "http://127.0.0.1:8080"
-    model: str = "local-gemma"
-    timeout_s: float = 180.0
-    temperature: float = 0.2
-    max_tokens: int = 200
+    base_url: str = str(_CLIENT_CFG["base_url"])
+    model: str = str(_CLIENT_CFG["model"])
+    timeout_s: float = float(_CLIENT_CFG["timeout_s"])
+    temperature: float = float(_CLIENT_CFG["temperature"])
+    max_tokens: int = int(_CLIENT_CFG["max_tokens"])
+    health_timeout_s: float = float(_CLIENT_CFG["health_timeout_s"])
+    models_timeout_s: float = float(_CLIENT_CFG["models_timeout_s"])
+    startup_timeout_s: float = float(_CLIENT_CFG["startup_timeout_s"])
+    poll_interval_s: float = float(_CLIENT_CFG["poll_interval_s"])
+    health_path: str = str(_ENDPOINTS["health"])
+    models_path: str = str(_ENDPOINTS["models"])
+    chat_path: str = str(_ENDPOINTS["chat"])
     def __post_init__(self) -> None:
+        self.health_path = "/" + self.health_path.strip().lstrip("/") if self.health_path.strip() else ""
+        self.models_path = "/" + self.models_path.strip().lstrip("/") if self.models_path.strip() else ""
+        self.chat_path = "/" + self.chat_path.strip().lstrip("/") if self.chat_path.strip() else ""
         url = self.base_url.strip().rstrip("/")
-        self.base_url = url[: -len("/v1/chat/completions")] if url.endswith("/v1/chat/completions") else url
+        # Allow callers to pass either root base URL or full chat completions URL.
+        if self.chat_path and url.endswith(self.chat_path):
+            url = url[: -len(self.chat_path)]
+        self.base_url = url
         self.model = self.model.strip()
     @classmethod
-    def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "GemmaConfig":
+    def from_env(cls, environ: Optional[Mapping[str, str]] = None, config_path: Optional[Union[str, Path]] = None) -> "GemmaConfig":
         env = os.environ if environ is None else environ
-        return cls(base_url=env.get("GEMMA_API_URL", "http://127.0.0.1:8080"), model=env.get("GEMMA_MODEL", "local-gemma"))
+        c = load_gemma_yaml(config_path=config_path, environ=env)["client"]
+        ep = c["endpoints"]
+        return cls(
+            base_url=env["GEMMA_API_URL"] if "GEMMA_API_URL" in env else str(c["base_url"]),
+            model=env["GEMMA_MODEL"] if "GEMMA_MODEL" in env else str(c["model"]),
+            timeout_s=float(c["timeout_s"]), temperature=float(c["temperature"]), max_tokens=int(c["max_tokens"]),
+            health_timeout_s=float(c["health_timeout_s"]), models_timeout_s=float(c["models_timeout_s"]),
+            startup_timeout_s=float(c["startup_timeout_s"]), poll_interval_s=float(c["poll_interval_s"]),
+            health_path=str(ep["health"]), models_path=str(ep["models"]), chat_path=str(ep["chat"]),
+        )
     def validate(self) -> "GemmaConfig":
         p = urlparse(self.base_url)
         if p.scheme not in ("http", "https") or not p.netloc: raise ValueError(f"Invalid Gemma base_url: {self.base_url!r}")
         if not self.model: raise ValueError("Gemma model must be non-empty")
-        if self.timeout_s <= 0: raise ValueError(f"timeout_s must be > 0, got {self.timeout_s}")
+        if self.timeout_s <= 0 or self.health_timeout_s <= 0 or self.models_timeout_s <= 0 or self.startup_timeout_s <= 0 or self.poll_interval_s <= 0:
+            raise ValueError("All timeout and poll_interval settings must be > 0")
         if self.max_tokens <= 0: raise ValueError(f"max_tokens must be > 0, got {self.max_tokens}")
         if not (0.0 <= self.temperature <= 2.0): raise ValueError(f"temperature must be in [0, 2], got {self.temperature}")
+        for name, ep in (("health_path", self.health_path), ("models_path", self.models_path), ("chat_path", self.chat_path)):
+            if not ep or not ep.startswith("/"): raise ValueError(f"{name} must start with '/', got {ep!r}")
         return self
     @property
-    def health_url(self) -> str: return f"{self.base_url}/health"
+    def health_url(self) -> str: return f"{self.base_url}{self.health_path}"
     @property
-    def models_url(self) -> str: return f"{self.base_url}/v1/models"
+    def models_url(self) -> str: return f"{self.base_url}{self.models_path}"
     @property
-    def chat_url(self) -> str: return f"{self.base_url}/v1/chat/completions"
+    def chat_url(self) -> str: return f"{self.base_url}{self.chat_path}"
 
 @dataclass
 class GemmaResult:
@@ -91,10 +125,11 @@ class GemmaClient:
             raw = resp.read().decode("utf-8")
             return getattr(resp, "status", 200), json.loads(raw) if raw else {}
 
-    def is_healthy(self, timeout_s: float = 2.0) -> bool:
+    def is_healthy(self, timeout_s: Optional[float] = None) -> bool:
         tid = uuid.uuid4().hex[:12]
+        eff_timeout = self.config.health_timeout_s if timeout_s is None else float(timeout_s)
         try:
-            with self._transport(Request(self.config.health_url, method="GET"), timeout=timeout_s) as resp:
+            with self._transport(Request(self.config.health_url, method="GET"), timeout=eff_timeout) as resp:
                 ok = getattr(resp, "status", 200) == 200
         except Exception as exc:
             self._emit("health_check", tid, ok=False, error=str(exc))
@@ -102,30 +137,35 @@ class GemmaClient:
         self._emit("health_check", tid, ok=ok)
         return ok
 
-    def wait_until_ready(self, timeout_s: float = 60.0, poll_interval_s: float = 0.5, abort_check: Optional[Callable[[], Optional[str]]] = None) -> float:
-        t0, deadline = time.monotonic(), time.monotonic() + timeout_s
+    def wait_until_ready(self, timeout_s: Optional[float] = None, poll_interval_s: Optional[float] = None, abort_check: Optional[Callable[[], Optional[str]]] = None) -> float:
+        eff_timeout = self.config.startup_timeout_s if timeout_s is None else float(timeout_s)
+        eff_poll = self.config.poll_interval_s if poll_interval_s is None else float(poll_interval_s)
+        t0, deadline = time.monotonic(), time.monotonic() + eff_timeout
         while True:
             if abort_check is not None:
                 if err := abort_check(): raise RuntimeError(err)
-            if self.is_healthy(timeout_s=min(2.0, poll_interval_s + 1.0)): return time.monotonic() - t0
+            if self.is_healthy(timeout_s=min(self.config.health_timeout_s, eff_poll + 1.0)): return time.monotonic() - t0
             if time.monotonic() >= deadline: raise RuntimeError(f"Timed out waiting for Gemma server at {self.config.health_url}")
-            time.sleep(poll_interval_s)
+            time.sleep(eff_poll)
 
-    def list_models(self, timeout_s: float = 5.0) -> list[str]:
+    def list_models(self, timeout_s: Optional[float] = None) -> list[str]:
+        eff_timeout = self.config.models_timeout_s if timeout_s is None else float(timeout_s)
         try:
-            _, parsed = self._request_json(self.config.models_url, None, timeout_s)
+            _, parsed = self._request_json(self.config.models_url, None, eff_timeout)
         except (HTTPError, URLError) as e:
             raise _http_err(e, "Gemma models") from e
         data = parsed.get("data") if isinstance(parsed, dict) else None
         if not isinstance(data, list): raise RuntimeError("Invalid /v1/models response: missing 'data' list")
         return [str(m["id"]) for m in data if isinstance(m, dict) and m.get("id")]
 
-    def validate_ready(self, timeout_s: float = 5.0) -> list[str]:
+    def validate_ready(self, timeout_s: Optional[float] = None) -> list[str]:
         tid = uuid.uuid4().hex[:12]
-        if not self.is_healthy(timeout_s=timeout_s):
+        health_t = self.config.health_timeout_s if timeout_s is None else float(timeout_s)
+        models_t = self.config.models_timeout_s if timeout_s is None else float(timeout_s)
+        if not self.is_healthy(timeout_s=health_t):
             self._emit("validate_ready", tid, ok=False, reason="unhealthy")
             raise RuntimeError(f"Gemma server unhealthy at {self.config.health_url}")
-        models = self.list_models(timeout_s=timeout_s)
+        models = self.list_models(timeout_s=models_t)
         if self.config.model not in models:
             self._emit("validate_ready", tid, ok=False, reason="model_missing", models=models)
             raise RuntimeError(f"Expected model {self.config.model!r} not advertised by {self.config.models_url}: {models}")
@@ -177,7 +217,18 @@ class GemmaClient:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Validate local Gemma llama-server readiness.")
     ap.add_argument("--validate", action="store_true", help="Check /health and /v1/models")
-    ap.parse_args(); cfg = GemmaConfig.from_env()
+    ap.add_argument("--config", default=None, help="Path to gemma.yaml override")
+    ap.add_argument("--base-url", default=None, help="Override server base URL")
+    ap.add_argument("--model", default=None, help="Override expected model alias")
+    args = ap.parse_args()
+    cfg = GemmaConfig.from_env(config_path=args.config)
+    if args.base_url is not None or args.model is not None:
+        overrides = {}
+        if args.base_url is not None:
+            overrides["base_url"] = args.base_url
+        if args.model is not None:
+            overrides["model"] = args.model
+        cfg = GemmaConfig(**{**cfg.__dict__, **overrides})
     try: print(json.dumps({"ok": True, "base_url": cfg.base_url, "model": cfg.model, "models": GemmaClient(cfg).validate_ready()}))
     except Exception as exc:
         print(json.dumps({"ok": False, "base_url": cfg.base_url, "model": cfg.model, "error": str(exc)}))
