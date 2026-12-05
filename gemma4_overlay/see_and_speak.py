@@ -17,7 +17,7 @@ Usage:
   python3 see_and_speak.py --camera 0 --prompt "What do you see?"
 """
 import argparse
-import os
+import shutil
 import subprocess
 import sys
 import time
@@ -30,61 +30,44 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+from overlay_config import load_gemma_yaml, load_pipeline_yaml  # noqa: E402
 
-# ---- defaults (match the robot's existing config) -------------------------
-# Defaults to loopback (same-host). When running on the Jetson, point this at
-# the model-server computer's LAN address, e.g.:
-#   export GEMMA_API_URL=http://<local-computer-lan-ip>:8080
-GEMMA_URL = os.environ.get("GEMMA_API_URL", "http://127.0.0.1:8080") + "/v1/chat/completions"
-GEMMA_MODEL = os.environ.get("GEMMA_MODEL", "local-gemma")
-FRAME_PATH = "/tmp/seewhat.png"
-WAV_PATH = "/tmp/see_and_speak.wav"
+# Load static defaults from YAML; CLI flags and GEMMA_* env vars override at launch.
+_CLIENT_CFG = load_gemma_yaml()["client"]
+_PIPE_CFG = load_pipeline_yaml()
+_DEFAULT_GEMMA = GemmaConfig.from_env()
 
-# Per-language Piper voice + describe prompt. Each voice is a local .onnx file,
-# so TTS runs fully offline on the Jetson.
-LANGUAGES = {
-    "en": {
-        "voice": "/home/jetson/MODELS/tts/en_gb/en_GB-cori-high.onnx",
-        "prompt": (
-            "You are a robot's eyes. Look at this camera image and describe what "
-            "you see in 2-3 short, natural spoken sentences. Be concrete about "
-            "objects, people, and the setting. Reply ONLY in English. Do not "
-            "mention that it is an image or a photo."
-        ),
-    },
-    "es": {
-        "voice": "/home/jetson/MODELS/tts/es/es_ES-davefx-medium.onnx",
-        "prompt": (
-            "Eres los ojos de un robot. Mira esta imagen de la cámara y describe "
-            "lo que ves en 2 o 3 frases cortas y naturales, como si hablaras. Sé "
-            "concreto sobre los objetos, las personas y el entorno. Responde "
-            "ÚNICAMENTE en español. No menciones que es una imagen o una foto."
-        ),
-    },
-}
+# Module-level attributes remain overridable by callers and unit-test mocks.
+GEMMA_URL = _DEFAULT_GEMMA.chat_url
+GEMMA_MODEL = _DEFAULT_GEMMA.model
+FRAME_PATH = str(_PIPE_CFG["paths"]["oneshot_frame"])
+WAV_PATH = str(_PIPE_CFG["paths"]["oneshot_wav"])
+LANGUAGES = _PIPE_CFG["languages"]
 
 
 def log(msg):
     print(f"[see_and_speak] {msg}", flush=True)
 
 
-def capture_frame(camera_index, path):
+def capture_frame(camera_index, path, cam_cfg=None):
     """Grab a single frame from the UVC camera, discarding warm-up frames."""
+    # Lazy import keeps CLI --validate-only and offline unit tests free of OpenCV.
     import cv2
 
+    cfg = cam_cfg or _PIPE_CFG["camera"]
     cap = cv2.VideoCapture(camera_index)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open camera index {camera_index}")
     try:
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(cfg["width"]))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(cfg["height"]))
         frame = None
-        # Discard the first frames so auto-exposure/white-balance settles.
-        for _ in range(10):
+        # Discard initial UVC frames so auto-exposure/white-balance settles.
+        for _ in range(int(cfg["warmup_frames"])):
             ok, frame = cap.read()
             if not ok:
                 frame = None
-            time.sleep(0.05)
+            time.sleep(float(cfg["warmup_delay_s"]))
         if frame is None:
             raise RuntimeError("Camera opened but returned no frame")
         if not cv2.imwrite(path, frame):
@@ -99,72 +82,95 @@ def capture_frame(camera_index, path):
 def _log_gemma_event(ev):
     kind = ev.get("event")
     if kind == "chat_start":
-        log(f"asking Gemma 4 at {ev['base_url']}/v1/chat/completions (trace={ev['trace_id']}) ...")
+        log(f"asking Gemma 4 at {ev['base_url']}{_CLIENT_CFG['endpoints']['chat']} (trace={ev['trace_id']}) ...")
     elif kind == "chat_ok":
         log(f"Gemma replied in {ev['elapsed_s']:.2f}s ({ev['predicted_per_second']:.1f} tok/s, trace={ev['trace_id']})")
 
 
-def describe_frame(image_path, prompt, timeout=180):
+def describe_frame(image_path, prompt, timeout=None, *, base_url=None, model=None):
     """Send the frame to Gemma 4 and return the text description."""
-    cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL, timeout_s=timeout)
+    # Build GemmaConfig per call so CLI flags and unit-test patches take effect.
+    eff_timeout = float(_CLIENT_CFG["timeout_s"]) if timeout is None else float(timeout)
+    cfg = GemmaConfig(base_url=base_url or GEMMA_URL, model=model or GEMMA_MODEL, timeout_s=eff_timeout)
     return GemmaClient(cfg, transport=urlopen, on_event=_log_gemma_event).describe_image(image_path, prompt).text
 
 
-def synthesize(text, wav_path, voice_path):
+def synthesize(text, wav_path, voice_path, audio_cfg=None):
     """Synthesize text to a WAV file with the given local Piper voice."""
+    # Lazy import so validation and model-server tests work without piper installed.
     import piper
 
+    cfg = audio_cfg or _PIPE_CFG["audio"]
     voice = piper.PiperVoice.load(voice_path, config_path=voice_path + ".json",
                                   use_cuda=False)
     with wave.open(wav_path, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
+        wav_file.setnchannels(int(cfg["channels"]))
+        wav_file.setsampwidth(int(cfg["sample_width_bytes"]))
         wav_file.setframerate(voice.config.sample_rate)
         voice.synthesize(text, wav_file)
     log(f"synthesized speech -> {wav_path}")
     return wav_path
 
 
-def play(wav_path):
-    """Play the WAV through the default PulseAudio sink (robot speaker)."""
-    if subprocess.run(["which", "paplay"], capture_output=True).returncode == 0:
-        subprocess.run(["paplay", wav_path], check=True)
-    else:
-        subprocess.run(["aplay", wav_path], check=True)
-    log("playback done")
+def play(wav_path, players=None):
+    """Play the WAV through the first available local audio player."""
+    candidates = players or _PIPE_CFG["audio"]["players"]
+    for cmd in candidates:
+        if shutil.which(cmd):
+            subprocess.run([cmd, wav_path], check=True)
+            log("playback done")
+            return
+    raise RuntimeError(f"No audio player found among {candidates}")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--lang", choices=sorted(LANGUAGES.keys()), default="en",
-                    help="language for the spoken description (en or es)")
-    ap.add_argument("--prompt", default=None,
-                    help="override the description prompt sent to Gemma")
-    ap.add_argument("--no-speak", action="store_true", help="describe only, skip TTS")
+    ap.add_argument("--config", default=None, help="Path to see_and_speak.yaml override")
+    ap.add_argument("--gemma-config", default=None, help="Path to gemma.yaml override")
+    ap.add_argument("--base-url", default=None, help="Override Gemma server base URL")
+    ap.add_argument("--model", default=None, help="Override Gemma model alias")
+    ap.add_argument("--camera", type=int, default=None, help="Override UVC camera index")
+    ap.add_argument("--lang", default=None, help="Language key from see_and_speak.yaml")
+    ap.add_argument("--prompt", default=None, help="Override description prompt sent to Gemma")
+    ap.add_argument("--no-speak", action="store_true", help="Describe only, skip TTS")
     ap.add_argument("--validate-only", action="store_true",
-                    help="verify Gemma endpoint and model readiness, then exit")
+                    help="Verify Gemma endpoint and model readiness, then exit")
     args = ap.parse_args(argv)
 
+    if args.gemma_config:
+        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config)
+        eff_url, eff_model = args.base_url or g_cfg.chat_url, args.model or g_cfg.model
+    else:
+        eff_url, eff_model = args.base_url or GEMMA_URL, args.model or GEMMA_MODEL
+
     if args.validate_only:
-        cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL)
+        cfg = GemmaConfig(base_url=eff_url, model=eff_model)
         models = GemmaClient(cfg, transport=urlopen).validate_ready()
         log(f"validated {cfg.base_url} (model={cfg.model}, advertised={models})")
         return
 
-    lang = LANGUAGES[args.lang]
-    prompt = args.prompt or lang["prompt"]
+    pipe_cfg = load_pipeline_yaml(args.config) if args.config else _PIPE_CFG
+    langs = pipe_cfg["languages"]
+    lang_key = args.lang or pipe_cfg["default_language"]
+    if lang_key not in langs:
+        ap.error(f"Unsupported --lang {lang_key!r}; choose from {sorted(langs)}")
 
-    capture_frame(args.camera, FRAME_PATH)
-    description = describe_frame(FRAME_PATH, prompt)
-    print(f"\n========== Gemma 4 sees ({args.lang}) ==========")
+    lang = langs[lang_key]
+    prompt = args.prompt or lang["prompt"]
+    frame_path = str(pipe_cfg["paths"]["oneshot_frame"])
+    wav_path = str(pipe_cfg["paths"]["oneshot_wav"])
+    cam_idx = int(pipe_cfg["camera"]["index"]) if args.camera is None else args.camera
+
+    capture_frame(cam_idx, frame_path, cam_cfg=pipe_cfg["camera"])
+    description = describe_frame(frame_path, prompt, base_url=eff_url, model=eff_model)
+    print(f"\n========== Gemma 4 sees ({lang_key}) ==========")
     print(description)
     print("==================================\n", flush=True)
 
     if args.no_speak:
         return
-    synthesize(description, WAV_PATH, lang["voice"])
-    play(WAV_PATH)
+    synthesize(description, wav_path, lang["voice"], audio_cfg=pipe_cfg["audio"])
+    play(wav_path, players=pipe_cfg["audio"]["players"])
 
 
 if __name__ == "__main__":
