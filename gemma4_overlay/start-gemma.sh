@@ -10,6 +10,28 @@ CTX="${GEMMA_CTX:-32768}"
 NGL="${GEMMA_NGL:--1}"
 REASONING="${GEMMA_REASONING:-off}"
 
+if ! [[ "$PORT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[start-gemma] ERROR: GEMMA_PORT must be a positive integer, got '$PORT'" >&2
+  exit 2
+fi
+if ! [[ "$CTX" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[start-gemma] ERROR: GEMMA_CTX must be a positive integer, got '$CTX'" >&2
+  exit 2
+fi
+case "$REASONING" in
+  on|off|auto) ;;
+  *)
+    echo "[start-gemma] ERROR: GEMMA_REASONING must be on|off|auto, got '$REASONING'" >&2
+    exit 2
+    ;;
+esac
+if ! command -v "$SERVER_BIN" >/dev/null 2>&1; then
+  echo "[start-gemma] ERROR: server binary not found: $SERVER_BIN" >&2
+  exit 2
+fi
+
+echo "[start-gemma] server_bin=$SERVER_BIN model=$MODEL alias=$ALIAS bind=$HOST:$PORT ctx=$CTX ngl=$NGL reasoning=$REASONING extra=($*)" >&2
+
 exec "$SERVER_BIN" \
   -hf "$MODEL" \
   --alias "$ALIAS" \
