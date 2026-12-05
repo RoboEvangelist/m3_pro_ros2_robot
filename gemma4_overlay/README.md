@@ -1,12 +1,14 @@
-# Gemma 4 Robot — Local Multimodal Vision + Voice (ROSMASTER M3 PRO)
+# Gemma 4 Robot — Local Multimodal Vision + Voice (Yahboom ROSMASTER M3 PRO ROS2)
 
 Scripts and helpers for running a robot that can **see through its camera, reason
 about what it sees with Gemma 4, and answer out loud** — running entirely on
 hardware you own, on your own local network.
 
-A Jetson (the robot's onboard computer) captures camera frames and plays speech;
+A Jetson NX 16GB (the robot's onboard computer) captures camera frames and plays speech;
 a separate model-server computer on the same LAN runs the Gemma 4
 vision-language model. Nothing leaves your router.
+
+https://www.yahboom.net/study/ROSMASTER-M3PRO
 
 ---
 
@@ -50,7 +52,7 @@ datacenter.
 └────────────────────────────────────────────────────────────────────────────────┘
                                   ▲  http://$GEMMA_HOST:8080   (LAN only)
                                   │
-┌─────────────────────────────────── Jetson ────────────────────────────────────┐
+┌─────────────────────────────────── Jetson NX 16GB M3 Pro ────────────────────────────────────┐
 │  see_and_speak.py / see_and_speak_service.py                                   │
 │     camera → Gemma 4 (describe) → Piper (TTS) → speaker                         │
 │  gemma_http_proxy.py   (listen :18080 → target $GEMMA_HOST:8080)  [ROS path]   │
@@ -71,13 +73,16 @@ committed to this repo.
 
 **On the model-server computer:**
 - A machine capable of running `llama.cpp` with GPU acceleration
-  (≥ 16 GB memory recommended for the 12B model; tested with 64 GB).
-- `llama.cpp` with `llama-server` on `PATH` (a GPU-accelerated build). See the
+  (≥ 12 GB GPU VRAM or ≥ 16 GB unified memory recommended for the 12B `Q4_0`
+  model + multimodal projector; uses ~9.5 GB VRAM at 32k context).
+- `llama.cpp` with `llama-server` on `PATH` (for example, symlinked into
+  `~/.local/bin`), built with GPU acceleration (CUDA, Metal, Vulkan, or ROCm)
+  and OpenSSL (`-DLLAMA_OPENSSL=ON`) for `-hf` Hugging Face downloads. See the
   [llama.cpp build docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
 
-**On the Jetson (robot):**
+**On the Jetson NX (robot):**
 - JetPack 6.x (L4T r36), Python 3.10.
-- `python3 -m pip install opencv-python piper-tts onnxruntime`
+- Piper, opencv, onnxruntime comes with the yahboom M3 Pro ROS2 robot already
 - A UVC camera at `/dev/video0` and a working PulseAudio output (`paplay`).
 - Piper voice models downloaded locally (see "File locations").
 
@@ -85,20 +90,24 @@ committed to this repo.
 
 ## Download the model
 
-The Gemma 4 GGUF weights are fetched from Hugging Face. `llama-server` can
-download and cache them automatically the first time it starts (this is what
-`start-gemma.sh` does):
+The Gemma 4 GGUF weights are fetched from Hugging Face (`ggml-org/gemma-4-12B-it-GGUF`
+publishes `Q4_0`, `Q8_0`, and `BF16` — omitting the quant tag selects `BF16`, and
+`Q4_K_M` is not published in that repository). `llama-server` can download and
+cache the `Q4_0` weights (~6.8 GiB) and `mmproj` projector (~152 MiB)
+automatically the first time it starts (this is what `start-gemma.sh` does):
 
 ```bash
 # Auto-download + cache on first run (default in start-gemma.sh):
-llama-server -hf ggml-org/gemma-4-12B-it-GGUF:Q4_K_M --alias local-gemma \
+llama-server -hf ggml-org/gemma-4-12B-it-GGUF:Q4_0 --alias local-gemma \
   --host 0.0.0.0 --port 8080 -c 32768 --n-gpu-layers -1 --reasoning off
 ```
 
 The model (incl. the multimodal `mmproj` projector) is cached under
-`~/.cache/huggingface/hub/`. After the first download you can run **fully
-offline** by either setting `HF_HUB_OFFLINE=1`, or pointing `llama-server` at the
-cached files directly with `--model <path-to>.gguf --mmproj <path-to-mmproj>.gguf`.
+`~/.cache/huggingface/hub/` (overridable via `LLAMA_CACHE`, `HF_HUB_CACHE`, or
+`HF_HOME`). After the first download you can run **fully offline** by passing
+`--offline` (or setting `LLAMA_ARG_OFFLINE=1`, e.g. `./start-gemma.sh --offline`),
+or by pointing `llama-server` at the cached files directly with
+`--model <path-to>.gguf --mmproj <path-to-mmproj>.gguf`.
 
 Download the Piper voices separately (one `.onnx` + matching `.onnx.json` per
 voice) from the [Piper voices repo](https://huggingface.co/rhasspy/piper-voices)
@@ -124,11 +133,18 @@ Audio and frame files live in `/tmp` and are intentionally **not** committed.
 
 ### 1. Model-server computer — start Gemma 4 (llama.cpp)
 ```bash
-./start-gemma.sh           # launches llama-server on :8080 (foreground)
+./start-gemma.sh             # launches llama-server on :8080 (foreground)
+./start-gemma.sh --offline   # run strictly from local cache without network access
 
 # verify it is up (in another terminal):
 curl -s http://127.0.0.1:8080/v1/models | head -c 200
 ```
+
+`start-gemma.sh` reads optional environment overrides (`GEMMA_HF_MODEL`,
+`GEMMA_ALIAS`, `GEMMA_BIND_HOST`, `GEMMA_PORT`, `GEMMA_CTX`, `GEMMA_NGL`,
+`GEMMA_REASONING`, `GEMMA_SERVER_BIN`) and forwards extra CLI flags (such as
+`--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache VRAM usage on
+tighter GPUs).
 
 ### 2. See and speak (one-shot)
 Runs on the Jetson. Captures a frame, asks Gemma 4, speaks the answer with Piper:
