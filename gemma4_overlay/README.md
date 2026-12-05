@@ -138,6 +138,7 @@ Audio and frame files live in `/tmp` and are intentionally **not** committed.
 
 # verify it is up (in another terminal):
 curl -s http://127.0.0.1:8080/v1/models | head -c 200
+python3 gemma_client.py --validate
 ```
 
 `start-gemma.sh` reads optional environment overrides (`GEMMA_HF_MODEL`,
@@ -156,6 +157,7 @@ python3 see_and_speak.py                       # describe what it sees (English)
 python3 see_and_speak.py --lang es             # answer in Spanish
 python3 see_and_speak.py --prompt "How many adults do you see?"
 python3 see_and_speak.py --no-speak            # print only, no audio
+python3 see_and_speak.py --validate-only       # check Gemma server & model alias
 ```
 
 ### 3. See and speak (persistent service — faster)
@@ -224,6 +226,7 @@ ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
 | File | Where it runs | Purpose |
 |------|---------------|---------|
 | `start-gemma.sh` | model server | Launch Gemma 4 12B (llama-server :8080) |
+| `gemma_client.py` | shared | Validatable, observable llama-server client + `--validate` CLI |
 | `see_and_speak.py` | Jetson | One-shot: camera → Gemma 4 → Piper → speaker |
 | `see_and_speak_service.py` | Jetson | Persistent service (camera + voices stay resident) |
 | `bench_pipeline.py` | Jetson | Per-stage latency benchmark |

@@ -17,15 +17,19 @@ Usage:
   python3 see_and_speak.py --camera 0 --prompt "What do you see?"
 """
 import argparse
-import base64
-import json
 import os
 import subprocess
 import sys
 import time
 import wave
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError, URLError
+from pathlib import Path
+from urllib.request import urlopen
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
 
 # ---- defaults (match the robot's existing config) -------------------------
 # Defaults to loopback (same-host). When running on the Jetson, point this at
@@ -92,39 +96,18 @@ def capture_frame(camera_index, path):
         cap.release()
 
 
+def _log_gemma_event(ev):
+    kind = ev.get("event")
+    if kind == "chat_start":
+        log(f"asking Gemma 4 at {ev['base_url']}/v1/chat/completions (trace={ev['trace_id']}) ...")
+    elif kind == "chat_ok":
+        log(f"Gemma replied in {ev['elapsed_s']:.2f}s ({ev['predicted_per_second']:.1f} tok/s, trace={ev['trace_id']})")
+
+
 def describe_frame(image_path, prompt, timeout=180):
     """Send the frame to Gemma 4 and return the text description."""
-    with open(image_path, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("utf-8")
-    payload = {
-        "model": GEMMA_MODEL,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image_url",
-                     "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                    {"type": "text", "text": prompt},
-                ],
-            }
-        ],
-        "temperature": 0.2,
-        "max_tokens": 200,
-        "stream": False,
-    }
-    data = json.dumps(payload).encode("utf-8")
-    req = Request(GEMMA_URL, data=data,
-                  headers={"Content-Type": "application/json"}, method="POST")
-    log(f"asking Gemma 4 at {GEMMA_URL} ...")
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
-    except HTTPError as e:
-        raise RuntimeError(f"Gemma HTTP {e.code}: {e.read().decode('utf-8', 'replace')}")
-    except URLError as e:
-        raise RuntimeError(f"Gemma unreachable: {e}")
-    text = parsed["choices"][0]["message"]["content"].strip()
-    return text
+    cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL, timeout_s=timeout)
+    return GemmaClient(cfg, transport=urlopen, on_event=_log_gemma_event).describe_image(image_path, prompt).text
 
 
 def synthesize(text, wav_path, voice_path):
@@ -151,7 +134,7 @@ def play(wav_path):
     log("playback done")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--lang", choices=sorted(LANGUAGES.keys()), default="en",
@@ -159,7 +142,15 @@ def main():
     ap.add_argument("--prompt", default=None,
                     help="override the description prompt sent to Gemma")
     ap.add_argument("--no-speak", action="store_true", help="describe only, skip TTS")
-    args = ap.parse_args()
+    ap.add_argument("--validate-only", action="store_true",
+                    help="verify Gemma endpoint and model readiness, then exit")
+    args = ap.parse_args(argv)
+
+    if args.validate_only:
+        cfg = GemmaConfig(base_url=GEMMA_URL, model=GEMMA_MODEL)
+        models = GemmaClient(cfg, transport=urlopen).validate_ready()
+        log(f"validated {cfg.base_url} (model={cfg.model}, advertised={models})")
+        return
 
     lang = LANGUAGES[args.lang]
     prompt = args.prompt or lang["prompt"]
