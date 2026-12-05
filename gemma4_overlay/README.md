@@ -133,16 +133,17 @@ Audio and frame files live in `/tmp` and are intentionally **not** committed.
 
 ### 1. Model-server computer — start Gemma 4 (llama.cpp)
 ```bash
-./start-gemma.sh             # launches llama-server on :8080 (foreground)
-./start-gemma.sh --offline   # run strictly from local cache without network access
+./start-gemma.sh --host 0.0.0.0 --port 8080             # launch llama-server
+./start-gemma.sh --host 0.0.0.0 --port 8080 --offline   # run strictly from local cache
 
 # verify it is up (in another terminal):
 curl -s http://127.0.0.1:8080/v1/models | head -c 200
-python3 gemma_client.py --validate
+python3 gemma_client.py --validate --host 127.0.0.1 --port 8080
 ```
 
-`start-gemma.sh` reads defaults from `config/gemma.yaml`, accepts a leading
-`--config <path>` and optional environment overrides (`GEMMA_HF_MODEL`,
+`start-gemma.sh` reads launch-invariant model/server defaults from
+`config/gemma.yaml`, accepts CLI launch arguments (`--host`, `--port`,
+`--config <path>`) plus optional environment overrides (`GEMMA_HF_MODEL`,
 `GEMMA_ALIAS`, `GEMMA_BIND_HOST`, `GEMMA_PORT`, `GEMMA_CTX`, `GEMMA_NGL`,
 `GEMMA_REASONING`, `GEMMA_SERVER_BIN`, `GEMMA_CONFIG`), and forwards extra CLI
 flags (such as `--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache
@@ -159,7 +160,7 @@ python3 see_and_speak.py --lang es             # answer in Spanish
 python3 see_and_speak.py --prompt "How many adults do you see?"
 python3 see_and_speak.py --no-speak            # print only, no audio
 python3 see_and_speak.py --validate-only       # check Gemma server & model alias
-python3 see_and_speak.py --base-url http://127.0.0.1:8080 --config config/see_and_speak.yaml
+python3 see_and_speak.py --base-url http://<local-computer-lan-ip>:8080 --lang en
 ```
 
 ### 3. See and speak (persistent service — faster)
@@ -227,8 +228,8 @@ ros2 topic list | grep /camera/color/image_raw || echo "camera NOT publishing"
 
 | File | Where it runs | Purpose |
 |------|---------------|---------|
-| `config/gemma.yaml` | shared | Default server, endpoint, timeout, and sampling config |
-| `config/see_and_speak.yaml` | Jetson | Default camera, `/tmp` scratch paths, TTS voices, and prompts |
+| `config/gemma.yaml` | shared | Launch-invariant model, endpoint, timeout, and sampling defaults |
+| `config/see_and_speak.yaml` | Jetson | Launch-invariant camera resolution, scratch paths, TTS voices, and prompts |
 | `overlay_config.py` | shared | YAML config loader/validator (`CLI > env > YAML`) |
 | `start-gemma.sh` | model server | Launch Gemma 4 12B (llama-server :8080) |
 | `gemma_client.py` | shared | Validatable, observable llama-server client + `--validate` CLI |

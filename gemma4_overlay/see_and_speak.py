@@ -29,7 +29,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from gemma_client import GemmaClient, GemmaConfig  # noqa: E402
+from gemma_client import GemmaClient, GemmaConfig, resolve_cli_base_url  # noqa: E402
 from overlay_config import load_gemma_yaml, load_pipeline_yaml  # noqa: E402
 
 # Load static defaults from YAML; CLI flags and GEMMA_* env vars override at launch.
@@ -128,20 +128,23 @@ def main(argv=None):
     ap.add_argument("--config", default=None, help="Path to see_and_speak.yaml override")
     ap.add_argument("--gemma-config", default=None, help="Path to gemma.yaml override")
     ap.add_argument("--base-url", default=None, help="Override Gemma server base URL")
+    ap.add_argument("--host", default=None, help="Override Gemma server host/IP")
+    ap.add_argument("--port", type=int, default=None, help="Override Gemma server port")
     ap.add_argument("--model", default=None, help="Override Gemma model alias")
-    ap.add_argument("--camera", type=int, default=None, help="Override UVC camera index")
-    ap.add_argument("--lang", default=None, help="Language key from see_and_speak.yaml")
+    ap.add_argument("--camera", type=int, default=0, help="UVC camera index at launch")
+    ap.add_argument("--lang", default="en", help="Language key from see_and_speak.yaml")
     ap.add_argument("--prompt", default=None, help="Override description prompt sent to Gemma")
     ap.add_argument("--no-speak", action="store_true", help="Describe only, skip TTS")
     ap.add_argument("--validate-only", action="store_true",
                     help="Verify Gemma endpoint and model readiness, then exit")
     args = ap.parse_args(argv)
 
+    cli_url = resolve_cli_base_url(args.base_url, args.host, args.port)
     if args.gemma_config:
-        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config)
-        eff_url, eff_model = args.base_url or g_cfg.chat_url, args.model or g_cfg.model
+        g_cfg = GemmaConfig.from_env(config_path=args.gemma_config, base_url=cli_url)
+        eff_url, eff_model = g_cfg.chat_url, args.model or g_cfg.model
     else:
-        eff_url, eff_model = args.base_url or GEMMA_URL, args.model or GEMMA_MODEL
+        eff_url, eff_model = cli_url or GEMMA_URL, args.model or GEMMA_MODEL
 
     if args.validate_only:
         cfg = GemmaConfig(base_url=eff_url, model=eff_model)
@@ -151,7 +154,7 @@ def main(argv=None):
 
     pipe_cfg = load_pipeline_yaml(args.config) if args.config else _PIPE_CFG
     langs = pipe_cfg["languages"]
-    lang_key = args.lang or pipe_cfg["default_language"]
+    lang_key = args.lang
     if lang_key not in langs:
         ap.error(f"Unsupported --lang {lang_key!r}; choose from {sorted(langs)}")
 
@@ -159,7 +162,7 @@ def main(argv=None):
     prompt = args.prompt or lang["prompt"]
     frame_path = str(pipe_cfg["paths"]["oneshot_frame"])
     wav_path = str(pipe_cfg["paths"]["oneshot_wav"])
-    cam_idx = int(pipe_cfg["camera"]["index"]) if args.camera is None else args.camera
+    cam_idx = args.camera
 
     capture_frame(cam_idx, frame_path, cam_cfg=pipe_cfg["camera"])
     description = describe_frame(frame_path, prompt, base_url=eff_url, model=eff_model)
