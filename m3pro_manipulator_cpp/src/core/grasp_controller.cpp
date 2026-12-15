@@ -116,7 +116,9 @@ void GraspSupervisor::step_arm_phase(
                target_kin_deg[0], target_kin_deg[1], target_kin_deg[2], target_grip_deg);
     return;
   }
-  if (state_elapsed_ms >= 100 && !arm_snapshot.is_moving) {
+  // Wait briefly after publishing servo command so state estimator / telemetry can mark motion.
+  constexpr uint64_t kMinArmMotionObserveMs = 100;
+  if (state_elapsed_ms >= kMinArmMotionObserveMs && !arm_snapshot.is_moving) {
     enter_state(next_state, now_ns);
   } else if (static_cast<int64_t>(state_elapsed_ms) > cfg_.arm_step_timeout_ms) {
     fail(StatusCode::kTimeout, now_ns);
@@ -126,15 +128,16 @@ void GraspSupervisor::step_arm_phase(
 void GraspSupervisor::tick(
     const uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement, const bool jaws_occupied) noexcept {
+  constexpr double kDefaultDtS = 0.02;
   if (kin_ == nullptr || !kin_->initialized() || ik_solver_ == nullptr) {
     return;
   }
   const double dt_s =
-      (now_ns > last_tick_ns_) ? static_cast<double>(now_ns - last_tick_ns_) * 1e-9 : 0.02;
+      (now_ns > last_tick_ns_) ? static_cast<double>(now_ns - last_tick_ns_) * kNsToSec : kDefaultDtS;
   last_tick_ns_ = now_ns;
   const CalibrationConfig& calib = kin_->calibration();
   const uint64_t elapsed_ms =
-      (now_ns >= state_enter_ns_) ? ((now_ns - state_enter_ns_) / 1'000'000ULL) : 0ULL;
+      (now_ns >= state_enter_ns_) ? ((now_ns - state_enter_ns_) / kMsToNs) : 0ULL;
 
   switch (state_) {
     case GraspSupervisorState::kIdle:

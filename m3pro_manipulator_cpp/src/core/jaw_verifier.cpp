@@ -42,19 +42,22 @@ bool DepthPoseEstimator3D::map_color_to_depth_pixel(
 
 float DepthPoseEstimator3D::read_depth_meters(
     const DepthImageView& depth, const int u, const int v) noexcept {
+  constexpr float kFloatMmToM = static_cast<float>(kMmToM);
+  // Heuristic threshold: 32FC1 frames above 20.0 are millimeters rather than meters.
+  constexpr float kFloatMmHeuristicM = 20.0f;
   if (!depth.valid() || u < 0 || u >= depth.width || v < 0 || v >= depth.height) {
     return 0.0f;
   }
   const auto* const row =
       static_cast<const uint8_t*>(depth.data) + static_cast<std::size_t>(v) * depth.step_bytes;
   if (depth.encoding == DepthEncoding::k16UC1) {
-    return static_cast<float>(reinterpret_cast<const uint16_t*>(row)[u]) * 0.001f;
+    return static_cast<float>(reinterpret_cast<const uint16_t*>(row)[u]) * kFloatMmToM;
   }
   const float raw = reinterpret_cast<const float*>(row)[u];
   if (!std::isfinite(raw) || raw <= 0.0f) {
     return 0.0f;
   }
-  return (raw > 20.0f) ? (raw * 0.001f) : raw;
+  return (raw > kFloatMmHeuristicM) ? (raw * kFloatMmToM) : raw;
 }
 
 bool DepthPoseEstimator3D::verify_object_in_jaws(
@@ -63,15 +66,20 @@ bool DepthPoseEstimator3D::verify_object_in_jaws(
     const CameraIntrinsics& depth_intr,
     const ArmConfigurationSnapshot& arm_snapshot,
     double& valid_ratio_out) const noexcept {
+  constexpr double kMinCamForwardZ = 0.03;
+  constexpr int kHalfPatch = 12;
+  constexpr int kSampleStridePx = 2;
+
   valid_ratio_out = 0.0;
   if (kin_ == nullptr || !kin_->initialized() || !depth.valid() || !color_intr.valid()) {
     return false;
   }
   const CalibrationConfig& calib = kin_->calibration();
+  // Remove calibrated base-frame hand-eye bias so TCP projects cleanly into optical frame.
   const Eigen::Vector3d p_tcp_raw = arm_snapshot.ee_pose_base.pos - calib.cartesian_offset_base;
   const Eigen::Vector3d p_cam =
       arm_snapshot.cam_optical_pose_base.inverse().transform_point(p_tcp_raw);
-  if (p_cam.z() <= 0.03) {
+  if (p_cam.z() <= kMinCamForwardZ) {
     return false;
   }
 
@@ -84,11 +92,10 @@ bool DepthPoseEstimator3D::verify_object_in_jaws(
     return false;
   }
 
-  constexpr int kHalfPatch = 12;
   int total = 0;
   int occupied = 0;
-  for (int dy = -kHalfPatch; dy <= kHalfPatch; dy += 2) {
-    for (int dx = -kHalfPatch; dx <= kHalfPatch; dx += 2) {
+  for (int dy = -kHalfPatch; dy <= kHalfPatch; dy += kSampleStridePx) {
+    for (int dx = -kHalfPatch; dx <= kHalfPatch; dx += kSampleStridePx) {
       const int x = u_d + dx;
       const int y = v_d + dy;
       if (x < 0 || x >= depth.width || y < 0 || y >= depth.height) {

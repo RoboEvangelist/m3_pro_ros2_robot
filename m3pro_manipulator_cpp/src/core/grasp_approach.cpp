@@ -28,6 +28,7 @@ bool GraspSupervisor::collect_consistent_sample(
   Eigen::Vector3d c_base = Eigen::Vector3d::Zero(), c_cam = Eigen::Vector3d::Zero();
   double sin2 = 0.0, cos2 = 0.0, len = 0.0, wid = 0.0, top_z = 0.0;
   const double inv_n = 1.0 / static_cast<double>(sample_buf_.size());
+  // Circular mean via double-angle (2 * yaw) avoids +/-90 deg discontinuity on symmetric blocks.
   for (std::size_t i = 0; i < sample_buf_.size(); ++i) {
     c_base += sample_buf_[i].centroid_base;
     c_cam += sample_buf_[i].centroid_cam;
@@ -74,10 +75,15 @@ bool GraspSupervisor::try_lock_and_plan(
 
 Twist2D GraspSupervisor::compute_approach_twist(
     const BlockMeasurement3D& meas, const double dt_s) const noexcept {
+  constexpr double kMinBearingDenomM = 0.05;
+  constexpr double kMinControlDtS = 0.005;
+  constexpr double kMaxControlDtS = 0.25;
+
   const BaseApproachParams& bp = kin_->calibration().base_approach;
   const double err_x = meas.centroid_base.x() - kin_->calibration().workspace.sweet_spot_x_m;
   const double err_y = meas.centroid_base.y();
-  const double err_yaw = std::atan2(meas.centroid_base.y(), std::max(0.05, meas.centroid_base.x()));
+  // Guard bearing denominator near x <= 0 so atan2 does not flip behind the robot.
+  const double err_yaw = std::atan2(meas.centroid_base.y(), std::max(kMinBearingDenomM, meas.centroid_base.x()));
 
   const double des_vx = std::clamp(
       (std::fabs(err_x) > bp.x_tol_m) ? (bp.kp_x * err_x) : 0.0, -bp.max_vx_mps, bp.max_vx_mps);
@@ -87,7 +93,8 @@ Twist2D GraspSupervisor::compute_approach_twist(
       (std::fabs(err_yaw) > bp.yaw_tol_rad) ? (bp.kp_yaw * err_yaw) : 0.0,
       -bp.max_wz_rps, bp.max_wz_rps);
 
-  const double clamped_dt = std::clamp(dt_s, 0.005, 0.25);
+  // Clamp dt across tick jitter so acceleration slew limits stay bounded and predictable.
+  const double clamped_dt = std::clamp(dt_s, kMinControlDtS, kMaxControlDtS);
   const double max_dv = bp.max_accel_linear_mps2 * clamped_dt;
   const double max_dw = bp.max_accel_angular_rps2 * clamped_dt;
   return Twist2D{
@@ -101,10 +108,13 @@ void GraspSupervisor::tick_acquire_target(
     const uint64_t now_ns, const uint64_t state_elapsed_ms, const double dt_s,
     const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement) noexcept {
+  // Initial lock and post-settle detection allow 3x the tracking-lost window before failing.
+  constexpr int64_t kAcquireLostTimeoutMult = 3;
   const CalibrationConfig& calib = kin_->calibration();
   if (latest_measurement != nullptr && latest_measurement->valid) {
     last_valid_meas_ns_ = now_ns;
-  } else if (static_cast<int64_t>(state_elapsed_ms) > calib.base_approach.target_lost_timeout_ms * 3) {
+  } else if (static_cast<int64_t>(state_elapsed_ms) >
+             calib.base_approach.target_lost_timeout_ms * kAcquireLostTimeoutMult) {
     fail(StatusCode::kNoDetection, now_ns);
     return;
   }
@@ -112,6 +122,7 @@ void GraspSupervisor::tick_acquire_target(
   if (!try_lock_and_plan(now_ns, arm_snapshot, latest_measurement, reachable)) {
     return;
   }
+  // In dry_run mode, record planned twist/IK diagnostics and return to idle without actuating.
   if (cfg_.dry_run) {
     if (!reachable) {
       last_twist_ = compute_approach_twist(locked_target_, dt_s);
@@ -136,7 +147,7 @@ void GraspSupervisor::tick_approach_base(
   }
   if (latest_measurement == nullptr || !latest_measurement->valid) {
     const uint64_t lost_ms =
-        (now_ns >= last_valid_meas_ns_) ? ((now_ns - last_valid_meas_ns_) / 1'000'000ULL) : 0ULL;
+        (now_ns >= last_valid_meas_ns_) ? ((now_ns - last_valid_meas_ns_) / kMsToNs) : 0ULL;
     if (static_cast<int64_t>(lost_ms) > calib.base_approach.target_lost_timeout_ms) {
       fail(StatusCode::kNoDetection, now_ns);
       return;
@@ -164,13 +175,14 @@ void GraspSupervisor::tick_approach_base(
 void GraspSupervisor::tick_settle_remeasure(
     const uint64_t now_ns, const uint64_t state_elapsed_ms,
     const ArmConfigurationSnapshot& arm_snapshot, const BlockMeasurement3D* latest_measurement) noexcept {
+  constexpr int64_t kSettleLostTimeoutMult = 3;
   stop_base();
   const CalibrationConfig& calib = kin_->calibration();
   if (static_cast<int64_t>(state_elapsed_ms) < cfg_.settle_hold_ms || arm_snapshot.is_moving) {
     return;
   }
   if (static_cast<int64_t>(state_elapsed_ms) >
-      cfg_.settle_hold_ms + calib.base_approach.target_lost_timeout_ms * 3) {
+      cfg_.settle_hold_ms + calib.base_approach.target_lost_timeout_ms * kSettleLostTimeoutMult) {
     fail(StatusCode::kNoDetection, now_ns);
     return;
   }
