@@ -93,6 +93,22 @@ void render_blue_cylinder(
   mean_cam_dist_out = (hit_cnt > 0) ? (sum_dist / static_cast<double>(hit_cnt)) : 0.0;
 }
 
+struct MockArmSink final : IArmCommandSink {
+  MockArmSink(std::shared_ptr<ArmStateEstimator> est, uint64_t* clk)
+      : est_(std::move(est)), clk_(clk) {}
+  void send_arm6_wire(const ServoWireCommand& cmd) noexcept override {
+    cmds.push_back(cmd);
+    if (est_ && clk_) est_->on_arm6_wire_command(cmd, *clk_);
+  }
+  std::vector<ServoWireCommand> cmds{};
+  std::shared_ptr<ArmStateEstimator> est_{};
+  uint64_t* clk_{nullptr};
+};
+
+struct MockBaseSink final : IBaseCommandSink {
+  void send_cmd_vel(const Twist2D& twist) noexcept override { twists.push_back(twist); }
+  std::vector<Twist2D> twists{};
+};
 }  // namespace
 
 TEST(BlueCylinderMvpTest, ForwardKinematicsAndDirectionSigns) {
@@ -149,4 +165,116 @@ TEST(BlueCylinderMvpTest, CameraMeasuresStandingBlueCylinderAccurately) {
     const double close_deg = kin->width_to_gripper_close_deg(meas.width_m);
     EXPECT_TRUE(close_deg >= cal.gripper.min_close_deg && close_deg <= cal.gripper.max_close_deg);
   }
+}
+
+TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) {
+  std::shared_ptr<M3ProKinematics> kin;
+  const CalibrationConfig cal = load_real_cfg(kin);
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>();
+  ik->init(kin, guard);
+  const auto tracer = std::make_shared<RingBufferTracer<kDefaultTraceCapacity>>();
+  const auto metrics = std::make_shared<PipelineMetrics>();
+  uint64_t now_ns = kSecToNs;
+  const auto est = std::make_shared<ArmStateEstimator>();
+  est->init(kin, now_ns);
+  const auto arm_sink = std::make_shared<MockArmSink>(est, &now_ns);
+  const auto base_sink = std::make_shared<MockBaseSink>();
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, arm_sink, base_sink, tracer, metrics,
+           GraspSupervisorConfig::from_supervisor_params(cal.supervisor, false));
+  const auto make_cyl = [](const double x, const double y, const uint64_t t) {
+    const Eigen::Vector3d p(x, y, 0.03);
+    return BlockMeasurement3D{
+        true, ColorId::kBlue, p, p, p.norm(), std::hypot(x, y), 0.0,
+        2.0 * kCylRadiusM, 2.0 * kCylRadiusM, 0.04, 0.95, 320, 240, 120, t};
+  };
+  for (const auto& [yc, w_sign] : std::array<std::pair<double, int>, 2>{{{+0.05, +1}, {-0.05, -1}}}) {
+    arm_sink->cmds.clear();
+    sup.start_grasp(ColorId::kBlue, now_ns);
+    ArmConfigurationSnapshot snap;
+    for (int i = 0; i < 300 && sup.state() != GraspSupervisorState::kSucceeded; ++i) {
+      now_ns += kTickStepNs;
+      ASSERT_TRUE(est->snapshot(now_ns, snap));
+      const auto m = make_cyl(0.20, yc, now_ns);
+      sup.tick(now_ns, snap, &m, true);
+    }
+    ASSERT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+    ASSERT_EQ(arm_sink->cmds.size(), 4u);
+    EXPECT_LT((arm_sink->cmds[0].joints_deg[0] - 90) * w_sign, 0);
+    ArmFkResult fp, fg, fl;
+    ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[0])), fp));
+    ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[1])), fg));
+    ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[3])), fl));
+    EXPECT_GT(fp.gripping_base.pos.z(), fg.gripping_base.pos.z());
+    EXPECT_LT((fp.gripping_base.pos.head<2>() - fg.gripping_base.pos.head<2>()).norm(), 0.003);
+    EXPECT_EQ(arm_sink->cmds[1].joints_deg[kGripperWireIndex], 30);
+    EXPECT_GE(arm_sink->cmds[2].joints_deg[kGripperWireIndex], static_cast<int16_t>(cal.gripper.min_close_deg));
+    EXPECT_GT(fl.gripping_base.pos.z(), fg.gripping_base.pos.z());
+  }
+  sup.start_grasp(ColorId::kBlue, now_ns);
+  base_sink->twists.clear();
+  double bx = 0.52, by = -0.08;
+  ArmConfigurationSnapshot snap;
+  for (int i = 0; i < 600 && sup.state() != GraspSupervisorState::kSucceeded; ++i) {
+    now_ns += kTickStepNs;
+    ASSERT_TRUE(est->snapshot(now_ns, snap));
+    const auto m = make_cyl(bx, by, now_ns);
+    sup.tick(now_ns, snap, &m, true);
+    if (sup.state() == GraspSupervisorState::kApproachBase) {
+      const Twist2D tw = sup.last_cmd_vel();
+      const double dth = tw.wz * 0.05, c = std::cos(-dth), s = std::sin(-dth);
+      const double nx = bx - tw.vx * 0.05, ny = by - tw.vy * 0.05;
+      bx = c * nx - s * ny; by = s * nx + c * ny;
+    }
+  }
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+  EXPECT_TRUE(base_sink->twists.front().vx > 0.0 && base_sink->twists.front().vy < 0.0 &&
+              base_sink->twists.front().wz < 0.0);
+  EXPECT_EQ(metrics->safety_rejections.load(), 0u);
+  std::vector<TraceEvent> tbuf(kDefaultTraceCapacity);
+  const std::size_t nev = tracer->copy_recent(tbuf);
+  for (const StageId st : {StageId::kAcquireTarget, StageId::kBaseApproach, StageId::kSolveIk,
+                           StageId::kPregrasp, StageId::kDescendGrasp, StageId::kCloseGripper,
+                           StageId::kLift, StageId::kDone}) {
+    EXPECT_TRUE(std::any_of(tbuf.begin(), tbuf.begin() + static_cast<std::ptrdiff_t>(nev),
+                            [st](const TraceEvent& ev) { return ev.stage == st; }));
+  }
+}
+
+TEST(BlueCylinderMvpTest, YamlParametersTuneGraspWithoutRecompilation) {
+  std::shared_ptr<M3ProKinematics> kin_b;
+  const CalibrationConfig cal_b = load_real_cfg(kin_b);
+  GraspIkSolver ik_b;
+  ik_b.init(kin_b, std::make_shared<CollisionGuard>());
+  GraspIkSolution pb, gb, pt, gt;
+  ASSERT_TRUE(ik_b.plan_safe_grasp(cal_b.arm.init_kin_deg, {0.20, 0.0, 0.03}, 0.0, 30.0, 142.0, pb, gb));
+  const std::string tuned = "/tmp/m3pro_mvp_tune.yaml";
+  std::ifstream src(cfg_path("manipulator_config.yaml"));
+  std::ostringstream ss; ss << src.rdbuf();
+  std::string y = ss.str();
+  for (const auto& [f, t] : std::array<std::pair<const char*, const char*>, 4>{{
+           {"grasp_x_offset_m: 0.000", "grasp_x_offset_m: 0.015"},
+           {"squeeze_margin_m: 0.006", "squeeze_margin_m: 0.012"},
+           {"floor_gripper_tcp_min_z_m: 0.012", "floor_gripper_tcp_min_z_m: 0.016"},
+           {"required_consistent_samples: 3", "required_consistent_samples: 2"}}}) {
+    const std::size_t pos = y.find(f);
+    ASSERT_NE(pos, std::string::npos);
+    y.replace(pos, std::string(f).size(), t);
+  }
+  { std::ofstream dst(tuned); dst << y; }
+  const auto cal = load_and_validate_calibration(cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), tuned);
+  std::remove(tuned.c_str());
+  ASSERT_TRUE(cal.ok) << cal.detail.c_str();
+  EXPECT_DOUBLE_EQ(cal.value.workspace.grasp_x_offset_m, 0.015);
+  EXPECT_DOUBLE_EQ(cal.value.gripper.squeeze_margin_m, 0.012);
+  EXPECT_DOUBLE_EQ(cal.value.safety.floor_gripper_tcp_min_z_m, 0.016);
+  EXPECT_EQ(cal.value.supervisor.required_consistent_samples, 2u);
+  const auto kin_t = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin_t->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  GraspIkSolver ik_t;
+  ik_t.init(kin_t, std::make_shared<CollisionGuard>());
+  ASSERT_TRUE(ik_t.plan_safe_grasp(cal.value.arm.init_kin_deg, {0.20, 0.0, 0.03}, 0.0, 30.0, 142.0, pt, gt));
+  EXPECT_NEAR(gt.achieved_ee_pose.pos.x() - gb.achieved_ee_pose.pos.x(), 0.015, 0.003);
+  EXPECT_GT(kin_t->width_to_gripper_close_deg(0.025), kin_b->width_to_gripper_close_deg(0.025));
 }
