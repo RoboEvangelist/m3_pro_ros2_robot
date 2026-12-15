@@ -5,16 +5,20 @@ from __future__ import annotations
 import importlib.util
 import math
 import os
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+import yaml
 
 os.environ["ROS_DOMAIN_ID"] = "97"
 
 import rclpy
 from arm_msgs.msg import ArmJoint, ArmJoints
 from geometry_msgs.msg import PoseStamped
-from launch.actions import LogInfo
+from launch.actions import DeclareLaunchArgument, LogInfo
 from launch_ros.actions import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, Float64MultiArray, String
@@ -145,6 +149,104 @@ class TestM3ProCtl(unittest.TestCase):
       pub1.publish(single)
     finally:
       node.destroy_node()
+
+  def test_yaml_configs_and_shell_tooling(self) -> None:
+    cfg_dir = PKG_ROOT / "config"
+    for pat in ("*.yaml", "*.py", "*.sh"):
+      for fpath in list(PKG_ROOT.rglob(pat)) + list((PKG_ROOT.parent / "scripts").glob(pat)):
+        if fpath.is_file():
+          self.assertNotIn("\t", fpath.read_text(encoding="utf-8"), msg=f"Tab in {fpath}")
+
+    manip = yaml.safe_load((cfg_dir / "manipulator_config.yaml").read_text(encoding="utf-8"))
+    for key in ("hand_eye", "camera", "arm", "gripper", "workspace", "base_approach",
+                "detector", "safety", "supervisor"):
+      self.assertIn(key, manip)
+    self.assertEqual(len(manip["arm"]["init_kin_deg"]), 5)
+    self.assertEqual(len(manip["arm"]["lift_kin_deg"]), 5)
+    ws = manip["workspace"]
+    self.assertLess(ws["min_reach_r_m"], ws["sweet_spot_x_m"])
+    self.assertLess(ws["sweet_spot_x_m"], ws["max_reach_r_m"])
+    self.assertGreater(ws["pregrasp_z_offset_m"], ws["grasp_z_offset_m"])
+    grp = manip["gripper"]
+    self.assertLess(grp["open_deg"], grp["min_close_deg"])
+    self.assertLessEqual(grp["min_close_deg"], grp["close_deg"])
+    self.assertLessEqual(grp["close_deg"], grp["max_close_deg"])
+    self.assertGreaterEqual(manip["safety"]["trajectory_interp_steps"], 5)
+    self.assertGreaterEqual(manip["supervisor"]["required_consistent_samples"], 1)
+    for cname in ("green", "yellow", "red", "blue", "orange"):
+      bands = manip["detector"]["color_bands"][cname]
+      self.assertGreaterEqual(len(bands), 1)
+      for h0, s0, v0, h1, s1, v1 in bands:
+        self.assertTrue(0 <= h0 <= h1 <= 179 and 0 <= s0 <= s1 <= 255 and 0 <= v0 <= v1 <= 255)
+
+    rparams = yaml.safe_load((cfg_dir / "ros_params.yaml").read_text(encoding="utf-8"))
+    fb_p = rparams["m3pro_arm_feedback_node"]["ros__parameters"]
+    gr_p = rparams["m3pro_block_grasp_node"]["ros__parameters"]
+    self.assertEqual(fb_p["arm6_topic"], gr_p["arm6_topic"])
+    self.assertEqual(fb_p["arm1_topic"], gr_p["arm1_topic"])
+    off = yaml.safe_load((cfg_dir / "offset_value.yaml").read_text(encoding="utf-8"))
+    for k in ("x_offset", "y_offset", "z_offset"):
+      self.assertIn(k, off)
+    res = subprocess.run(
+        ["bash", "-n", str(PKG_ROOT.parent / "scripts" / "ws_tool.sh")], check=False)
+    self.assertEqual(res.returncode, 0)
+
+  def test_generate_launch_description_and_config_paths(self) -> None:
+    ld = m3pro_launch.generate_launch_description()
+    decl_names = {e.name for e in ld.entities if isinstance(e, DeclareLaunchArgument)}
+    self.assertTrue({"dry_run", "target_color"}.issubset(decl_names))
+    nodes = [a for a in m3pro_launch.select_nodes_to_launch(
+        str(PKG_ROOT), "true", "blue", running_nodes=set()) if isinstance(a, Node)]
+    self.assertEqual(len(nodes), 3)
+    for fname in ("M3Pro.urdf", "offset_value.yaml", "manipulator_config.yaml", "ros_params.yaml"):
+      fpath = PKG_ROOT / "config" / fname
+      self.assertTrue(fpath.is_file() and fpath.stat().st_size > 0, msg=f"Missing {fpath}")
+
+  def test_cli_live_status_roundtrip_and_prompt_delivery(self) -> None:
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+      prompt_out = Path(tf.name)
+    prompt_out.unlink(missing_ok=True)
+    peer_code = (
+        "import pathlib, rclpy, time\n"
+        "from geometry_msgs.msg import PoseStamped\n"
+        "from sensor_msgs.msg import JointState\n"
+        "from std_msgs.msg import Float64, Float64MultiArray, String\n"
+        f"out = pathlib.Path({str(prompt_out)!r})\n"
+        "rclpy.init()\n"
+        "n = rclpy.create_node('test_ctl_peer')\n"
+        "n.create_subscription(String, '/grasp_prompt', lambda m: out.write_text(m.data), 10)\n"
+        "pj = n.create_publisher(JointState, '/joint_states', 10)\n"
+        "pe = n.create_publisher(PoseStamped, '/m3pro/ee_pose', 10)\n"
+        "pg = n.create_publisher(Float64MultiArray, '/m3pro/gripper_state', 10)\n"
+        "pb = n.create_publisher(PoseStamped, '/m3pro/block_pose', 10)\n"
+        "pd = n.create_publisher(Float64, '/m3pro/block_distance_m', 10)\n"
+        "js = JointState(); js.position = [0.0, 0.7, -1.5, -1.4, 0.0, 0.0]\n"
+        "ee = PoseStamped(); ee.pose.position.x = 0.16; ee.pose.orientation.w = 1.0\n"
+        "gr = Float64MultiArray(); gr.data = [30.0, 0.0, 0.0, 0.068, 0.0, 0.0]\n"
+        "bp = PoseStamped(); bp.pose.position.x = 0.24; bp.pose.orientation.w = 1.0\n"
+        "t0 = time.monotonic()\n"
+        "while rclpy.ok() and time.monotonic() - t0 < 6.0:\n"
+        "  pj.publish(js); pe.publish(ee); pg.publish(gr); pb.publish(bp); pd.publish(Float64(data=0.25))\n"
+        "  rclpy.spin_once(n, timeout_sec=0.05)\n"
+        "n.destroy_node(); rclpy.shutdown()\n")
+    if rclpy.ok():
+      rclpy.shutdown()
+    env = dict(os.environ, ROS_DOMAIN_ID="97")
+    proc = subprocess.Popen([sys.executable, "-c", peer_code], env=env)
+    try:
+      self.assertEqual(m3pro_ctl.main(["status", "--timeout", "3.0"]), 0)
+      self.assertEqual(m3pro_ctl.main(["grab", "blue", "cylinder"]), 0)
+      deadline = time.monotonic() + 2.0
+      while not prompt_out.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+      self.assertTrue(prompt_out.exists())
+      self.assertEqual(prompt_out.read_text(encoding="utf-8"), "blue cylinder")
+    finally:
+      proc.terminate()
+      proc.wait(timeout=3)
+      prompt_out.unlink(missing_ok=True)
+      if not rclpy.ok():
+        rclpy.init()
 
 
 if __name__ == "__main__":
