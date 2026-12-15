@@ -43,6 +43,10 @@ void GraspSupervisor::enter_state(const GraspSupervisorState next, const uint64_
     sample_buf_.clear();
     last_sample_stamp_ns_ = 0;
   }
+  if (next == GraspSupervisorState::kCloseGripper && kin_ != nullptr && kin_->initialized()) {
+    compliant_gripper_.begin(*kin_, locked_target_.width_m, adaptive_close_deg_, now_ns);
+    active_grip_hold_deg_ = compliant_gripper_.hold_deg();
+  }
 }
 
 void GraspSupervisor::stop_base() noexcept {
@@ -87,6 +91,19 @@ void GraspSupervisor::abort(const uint64_t now_ns) noexcept {
   last_error_ = StatusCode::kAborted;
   emit_trace(now_ns, StageId::kAbort, StatusCode::kAborted);
   enter_state(GraspSupervisorState::kIdle, now_ns);
+}
+
+void GraspSupervisor::on_load_current_amps(const double amps, const uint64_t now_ns) noexcept {
+  if (kin_ != nullptr && kin_->initialized()) {
+    compliant_gripper_.on_direct_load_amps(amps, now_ns, kin_->calibration().compliant_gripper);
+  }
+}
+
+void GraspSupervisor::on_rail_power_sample(
+    const double rail_v, const double soc_a, const uint64_t now_ns) noexcept {
+  if (kin_ != nullptr && kin_->initialized()) {
+    compliant_gripper_.on_rail_power(rail_v, soc_a, now_ns, kin_->calibration().compliant_gripper);
+  }
 }
 
 void GraspSupervisor::step_arm_phase(
@@ -162,12 +179,48 @@ void GraspSupervisor::tick(
       step_arm_phase(now_ns, elapsed_ms, arm_snapshot, grasp_ik_.kin_deg, calib.gripper.open_deg,
                      calib.arm.move_time_ms, StageId::kDescendGrasp, GraspSupervisorState::kCloseGripper);
       return;
-    case GraspSupervisorState::kCloseGripper:
-      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, grasp_ik_.kin_deg, adaptive_close_deg_,
-                     calib.arm.gripper_time_ms, StageId::kCloseGripper, GraspSupervisorState::kLift);
+    case GraspSupervisorState::kCloseGripper: {
+      double cmd_grip_deg = adaptive_close_deg_;
+      int16_t cmd_time_ms = static_cast<int16_t>(calib.arm.gripper_time_ms);
+      const GripStepAction action = compliant_gripper_.step(
+          now_ns, arm_snapshot.is_moving, *kin_, cmd_grip_deg, cmd_time_ms);
+      if (action == GripStepAction::kCommandGripper) {
+        if (guard_ != nullptr) {
+          const CollisionReport safety = guard_->check_trajectory(
+              *kin_, arm_snapshot.kin_deg, arm_snapshot.gripper.wire_deg, grasp_ik_.kin_deg,
+              cmd_grip_deg);
+          if (!safety.safe) {
+            if (metrics_ != nullptr) metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
+            emit_trace(now_ns, StageId::kSafetyReject, StatusCode::kSelfCollision,
+                       static_cast<double>(safety.zone), safety.min_clearance_m);
+            fail(StatusCode::kSelfCollision, now_ns);
+            return;
+          }
+        }
+        if (arm_sink_ != nullptr) {
+          arm_sink_->send_arm6_wire(kin_to_wire(grasp_ik_.kin_deg, cmd_grip_deg, cmd_time_ms));
+        }
+        emit_trace(now_ns, StageId::kCloseGripper, StatusCode::kOk, cmd_grip_deg,
+                   compliant_gripper_.last_load_amps(),
+                   static_cast<double>(compliant_gripper_.stop_reason()));
+      } else if (action == GripStepAction::kFinished) {
+        active_grip_hold_deg_ = compliant_gripper_.hold_deg();
+        const GripCloseStopReason rsn = compliant_gripper_.stop_reason();
+        if (metrics_ != nullptr &&
+            (rsn == GripCloseStopReason::kTargetEffort || rsn == GripCloseStopReason::kStallBackoff)) {
+          metrics_->compliant_load_stops.fetch_add(1, std::memory_order_relaxed);
+        }
+        emit_trace(now_ns, StageId::kCompliantGrip, StatusCode::kOk, active_grip_hold_deg_,
+                   compliant_gripper_.contact_deg(), compliant_gripper_.last_load_amps(),
+                   static_cast<double>(rsn));
+        enter_state(GraspSupervisorState::kLift, now_ns);
+      } else if (static_cast<int64_t>(elapsed_ms) > cfg_.arm_step_timeout_ms) {
+        fail(StatusCode::kTimeout, now_ns);
+      }
       return;
+    }
     case GraspSupervisorState::kLift:
-      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, calib.arm.lift_kin_deg, adaptive_close_deg_,
+      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, calib.arm.lift_kin_deg, active_grip_hold_deg_,
                      calib.arm.move_time_ms, StageId::kLift, GraspSupervisorState::kVerifyJaws);
       return;
     case GraspSupervisorState::kVerifyJaws: {

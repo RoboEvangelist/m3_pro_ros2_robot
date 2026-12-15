@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "m3pro/core/collision_guard.hpp"
+#include "m3pro/core/compliant_gripper.hpp"
 #include "m3pro/core/fixed_containers.hpp"
 #include "m3pro/core/ik_solver.hpp"
 #include "m3pro/core/kinematics.hpp"
@@ -108,6 +109,9 @@ class GraspSupervisor {
 
   void start_grasp(const ColorId target_color, const uint64_t now_ns) noexcept;
   void abort(const uint64_t now_ns) noexcept;
+  void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
+  void on_rail_power_sample(
+      const double rail_v, const double soc_a, const uint64_t now_ns) noexcept;
   void tick(
       const uint64_t now_ns,
       const ArmConfigurationSnapshot& arm_snapshot,
@@ -121,6 +125,9 @@ class GraspSupervisor {
   const BlockMeasurement3D& locked_target() const noexcept { return locked_target_; }
   const GraspIkSolution& planned_grasp_ik() const noexcept { return grasp_ik_; }
   const Twist2D& last_cmd_vel() const noexcept { return last_twist_; }
+  double active_grip_hold_deg() const noexcept { return active_grip_hold_deg_; }
+  double last_load_amps() const noexcept { return compliant_gripper_.last_load_amps(); }
+  GripCloseStopReason grip_stop_reason() const noexcept { return compliant_gripper_.stop_reason(); }
   bool dry_run() const noexcept { return cfg_.dry_run; }
   void set_dry_run(const bool dry_run) noexcept { cfg_.dry_run = dry_run; }
 
@@ -190,6 +197,8 @@ class GraspSupervisor {
   int approach_retries_{0};
   bool arm_command_sent_{false};
   double adaptive_close_deg_{142.0};
+  double active_grip_hold_deg_{142.0};
+  CompliantGripperController compliant_gripper_{};
   FixedVec<BlockMeasurement3D, 8> sample_buf_{};
   BlockMeasurement3D locked_target_{};
   GraspIkSolution pregrasp_ik_{};
