@@ -1,0 +1,94 @@
+# Launch-invariant calibration, kinematics, perception, and control parameters
+# for the Yahboom ROSMASTER M3 Pro (eye-in-hand Orbbec DaBai DCW2 on arm4).
+# Indentation: 2 spaces, no tabs.
+
+hand_eye:
+  # EndToCamMat (T_Gripping(j5=90deg)_CamOptical) verified across Yahboom
+  # M3Pro_demo and largemodel_arm packages. Composed with T_arm4_Gripping(q5=0)
+  # to obtain the physically rigid T_arm4_CamOptical invariant to wrist roll j5.
+  rotation:
+    - [0.0, 0.0, 1.0]
+    - [-1.0, 0.0, 0.0]
+    - [0.0, -1.0, 0.0]
+  translation_m: [-0.100, 0.000, 0.0482]
+
+camera:
+  # Orbbec DaBai DCW2 factory color->depth translation (m) from driver logs.
+  color_to_depth_translation_m: [0.0121417, 0.0000073, 0.0016732]
+  min_depth_m: 0.08
+  max_depth_m: 2.50
+  # Floor plane is z = 0.00 m in base_link (wheel centers at z=0.04 m, radius=0.04 m).
+  floor_z_m: 0.00
+  floor_margin_m: 0.008
+
+arm:
+  # Default observation/startup posture in kinematic degrees [j1..j5].
+  # Verified collision-free against rear screen, lidars, chassis, and floor.
+  init_kin_deg: [90.0, 130.0, 0.0, 5.0, 90.0]
+  # Forward-safe post-grasp lift posture (avoids rear screen at x <= -0.062 m).
+  lift_kin_deg: [90.0, 135.0, 15.0, 20.0, 90.0]
+  kin_min_deg: [0.0, 0.0, 0.0, 0.0, 0.0]
+  kin_max_deg: [180.0, 180.0, 180.0, 180.0, 180.0]
+  max_slew_deg_per_sec: 90.0
+  servo_mid_pulses: [2000, 2000, 2000, 2000, 1486, 3100]
+  move_time_ms: 1800
+  gripper_time_ms: 1200
+  settle_margin_ms: 250
+
+gripper:
+  open_deg: 30.0
+  close_deg: 142.0
+  min_deg: 30.0
+  max_deg: 180.0
+  min_close_deg: 132.0
+  max_close_deg: 155.0
+  max_aperture_m: 0.068
+  urdf_rlink1_open_rad: 0.0
+  urdf_rlink1_close_rad: -0.95
+  verify_enabled: false
+  verify_min_depth_m: 0.07
+  verify_max_depth_m: 0.20
+  verify_min_valid_ratio: 0.15
+
+workspace:
+  # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
+  min_reach_r_m: 0.13
+  max_reach_r_m: 0.29
+  sweet_spot_x_m: 0.195
+  sweet_spot_y_tol_m: 0.035
+  min_grasp_z_m: 0.012
+  max_grasp_z_m: 0.28
+  min_link_z_m: 0.045
+  pregrasp_z_offset_m: 0.055
+  grasp_z_offset_m: 0.000
+
+base_approach:
+  kp_x: 0.45
+  kp_y: 0.45
+  kp_yaw: 0.70
+  max_vx_mps: 0.12
+  max_vy_mps: 0.10
+  max_wz_rps: 0.35
+  max_accel_linear_mps2: 0.25
+  max_accel_angular_rps2: 0.80
+  x_tol_m: 0.025
+  y_tol_m: 0.030
+  yaw_tol_rad: 0.12
+  target_lost_timeout_ms: 1500
+  approach_timeout_ms: 20000
+
+detector:
+  min_area_px: 600
+  conf_area_px: 3000
+  color_bands:
+    green:
+      - [40, 50, 40, 100, 255, 255]
+    yellow:
+      - [20, 80, 80, 34, 255, 255]
+    red:
+      - [0, 90, 60, 10, 255, 255]
+      - [170, 90, 60, 179, 255, 255]
+    blue:
+      - [100, 90, 40, 130, 255, 255]
+    orange:
+      - [10, 100, 90, 20, 255, 255]
