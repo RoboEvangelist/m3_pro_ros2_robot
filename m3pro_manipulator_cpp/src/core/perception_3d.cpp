@@ -27,6 +27,16 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     const uint64_t stamp_ns,
     const uint64_t trace_id,
     BlockMeasurement3D& out) noexcept {
+  constexpr int kFallbackBboxMarginPct = 15;
+  constexpr int kPercentDivisor = 100;
+  constexpr int kMaxPixelSamplesTarget = 1600;
+  constexpr std::size_t kMinValidDepthSamples = 5;
+  constexpr float kMinMadDepthGateM = 0.035f;
+  constexpr float kMadSigmaMult = 3.0f;
+  constexpr std::size_t kTopZNum = 9;
+  constexpr std::size_t kTopZDen = 10;
+  constexpr double kInitProjBound = 1e9;
+
   out = BlockMeasurement3D{};
   if (kin_ == nullptr || !kin_->initialized() || !depth.valid() || !color_intr.valid()) {
     return false;
@@ -43,17 +53,19 @@ bool DepthPoseEstimator3D::estimate_block_pose(
   int y_start = std::clamp(det.y1, 0, color_intr.height - 1);
   int y_end = std::clamp(det.y2, 0, color_intr.height - 1);
   if (!use_mask) {
-    const int margin_x = (x_end - x_start) * 15 / 100;
-    const int margin_y = (y_end - y_start) * 15 / 100;
+    // Without per-pixel segmentation, shrink box inward to suppress background floor bleed.
+    const int margin_x = (x_end - x_start) * kFallbackBboxMarginPct / kPercentDivisor;
+    const int margin_y = (y_end - y_start) * kFallbackBboxMarginPct / kPercentDivisor;
     x_start = std::min(x_end, x_start + margin_x);
     x_end = std::max(x_start, x_end - margin_x);
     y_start = std::min(y_end, y_start + margin_y);
     y_end = std::max(y_start, y_end - margin_y);
   }
 
+  // Subsample large blobs so samples stay inside fixed-capacity scratch buffers (zero heap alloc).
   const int total_box = (x_end - x_start + 1) * (y_end - y_start + 1);
   int stride = 1;
-  while ((total_box / (stride * stride)) > 1600) {
+  while ((total_box / (stride * stride)) > kMaxPixelSamplesTarget) {
     ++stride;
   }
 
@@ -81,7 +93,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     }
   }
 
-  if (pixel_samples_.size() < 5) {
+  if (pixel_samples_.size() < kMinValidDepthSamples) {
     if (tracer_ != nullptr) {
       tracer_->record(TraceEvent{
           trace_id, 0, stamp_ns, StageId::kDepthDeproject, StatusCode::kInvalidDepth,
@@ -90,6 +102,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     return false;
   }
 
+  // Filter outliers via median absolute deviation (MAD) around block median depth.
   const std::size_t mid = depth_scratch_.size() / 2;
   std::nth_element(depth_scratch_.begin(), depth_scratch_.begin() + mid, depth_scratch_.end());
   const float med_depth = depth_scratch_[mid];
@@ -97,7 +110,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     depth_scratch_[i] = std::fabs(depth_scratch_[i] - med_depth);
   }
   std::nth_element(depth_scratch_.begin(), depth_scratch_.begin() + mid, depth_scratch_.end());
-  const float depth_gate = std::max(0.035f, 3.0f * depth_scratch_[mid]);
+  const float depth_gate = std::max(kMinMadDepthGateM, kMadSigmaMult * depth_scratch_[mid]);
 
   pts_base_.clear();
   Eigen::Vector3d cam_sum = Eigen::Vector3d::Zero();
@@ -115,7 +128,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     cam_sum += p_cam;
     ++cam_count;
   }
-  if (pts_base_.size() < 5) {
+  if (pts_base_.size() < kMinValidDepthSamples) {
     return false;
   }
 
@@ -126,7 +139,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
       fg_pts_base_.try_push(pts_base_[i]);
     }
   }
-  const auto& active_pts = (fg_pts_base_.size() >= 5) ? fg_pts_base_ : pts_base_;
+  const auto& active_pts = (fg_pts_base_.size() >= kMinValidDepthSamples) ? fg_pts_base_ : pts_base_;
 
   Eigen::Vector3d mean_base = Eigen::Vector3d::Zero();
   z_scratch_.clear();
@@ -136,7 +149,8 @@ bool DepthPoseEstimator3D::estimate_block_pose(
   }
   const double inv_n = 1.0 / static_cast<double>(active_pts.size());
   mean_base *= inv_n;
-  const std::size_t p90 = (z_scratch_.size() * 9) / 10;
+  // Use 90th-percentile Z for top surface estimate to resist stray depth spikes.
+  const std::size_t p90 = (z_scratch_.size() * kTopZNum) / kTopZDen;
   std::nth_element(z_scratch_.begin(), z_scratch_.begin() + p90, z_scratch_.end());
   const double top_z = z_scratch_[p90];
 
@@ -148,11 +162,13 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     cov_xy += dx * dy;
     cov_yy += dy * dy;
   }
+  // Analytic 2x2 PCA principal orientation modulo 180-deg rectangle symmetry.
   const double yaw_rad =
       wrap_angle_half_pi(0.5 * std::atan2(2.0 * cov_xy * inv_n, (cov_xx - cov_yy) * inv_n));
   const double cu = std::cos(yaw_rad), su = std::sin(yaw_rad);
 
-  double min_maj = 1e9, max_maj = -1e9, min_min = 1e9, max_min = -1e9;
+  double min_maj = kInitProjBound, max_maj = -kInitProjBound;
+  double min_min = kInitProjBound, max_min = -kInitProjBound;
   for (std::size_t i = 0; i < active_pts.size(); ++i) {
     const double dx = active_pts[i].x() - mean_base.x();
     const double dy = active_pts[i].y() - mean_base.y();

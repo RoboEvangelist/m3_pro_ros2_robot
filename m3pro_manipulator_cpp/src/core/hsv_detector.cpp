@@ -51,7 +51,8 @@ void push_sorted_top16(const Detection2D& det, FixedVec<Detection2D, 16>& out) n
 
 Status ZeroAllocHsvDetector::configure(
     const int width, const int height, const DetectorParams& params) {
-  if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+  constexpr int kMaxImageDimPx = 4096;
+  if (width <= 0 || height <= 0 || width > kMaxImageDimPx || height > kMaxImageDimPx) {
     return Status::error(StatusCode::kInvalidArgument, "Invalid detector image dimensions");
   }
   if (params.min_area_px == 0 || params.conf_area_px < params.min_area_px) {
@@ -71,6 +72,12 @@ Status ZeroAllocHsvDetector::configure(
 void ZeroAllocHsvDetector::bgr_to_hsv_pixel(
     const uint8_t b, const uint8_t g, const uint8_t r,
     uint8_t& h, uint8_t& s, uint8_t& v) noexcept {
+  constexpr int kHueSectorDeg = 60;
+  constexpr int kGreenHueOriginDeg = 120;
+  constexpr int kBlueHueOriginDeg = 240;
+  constexpr int kFullCircleDeg = 360;
+  constexpr int kOpenCvHueScaleDiv = 2;
+
   const uint8_t vmax = std::max({r, g, b}), vmin = std::min({r, g, b});
   const uint8_t diff = static_cast<uint8_t>(vmax - vmin);
   v = vmax;
@@ -79,22 +86,30 @@ void ZeroAllocHsvDetector::bgr_to_hsv_pixel(
     h = 0;
     return;
   }
-  s = static_cast<uint8_t>((static_cast<int>(diff) * 255) / static_cast<int>(vmax));
+  s = static_cast<uint8_t>(
+      (static_cast<int>(diff) * static_cast<int>(kUint8Max)) / static_cast<int>(vmax));
   int hue_deg = 0;
   if (vmax == r) {
-    hue_deg = (60 * (static_cast<int>(g) - static_cast<int>(b))) / static_cast<int>(diff);
-    if (hue_deg < 0) hue_deg += 360;
+    hue_deg = (kHueSectorDeg * (static_cast<int>(g) - static_cast<int>(b))) / static_cast<int>(diff);
+    if (hue_deg < 0) hue_deg += kFullCircleDeg;
   } else if (vmax == g) {
-    hue_deg = 120 + (60 * (static_cast<int>(b) - static_cast<int>(r))) / static_cast<int>(diff);
+    hue_deg = kGreenHueOriginDeg +
+              (kHueSectorDeg * (static_cast<int>(b) - static_cast<int>(r))) / static_cast<int>(diff);
   } else {
-    hue_deg = 240 + (60 * (static_cast<int>(r) - static_cast<int>(g))) / static_cast<int>(diff);
+    hue_deg = kBlueHueOriginDeg +
+              (kHueSectorDeg * (static_cast<int>(r) - static_cast<int>(g))) / static_cast<int>(diff);
   }
-  h = static_cast<uint8_t>(std::clamp(hue_deg / 2, 0, 179));
+  // OpenCV packs [0, 360) deg hue into uint8_t [0, 179] by dividing by 2.
+  h = static_cast<uint8_t>(
+      std::clamp(hue_deg / kOpenCvHueScaleDiv, 0, static_cast<int>(kOpenCvHueMax)));
 }
 
 void ZeroAllocHsvDetector::detect_single_color(
     const std::span<const uint8_t> image_bytes, const int step_bytes, const ColorId cid,
     const bool is_rgb, uint16_t& next_label, FixedVec<Detection2D, 16>& out) noexcept {
+  constexpr int kRgbChannels = 3;
+  // Cap uint16_t component IDs just below UINT16_MAX to guarantee overflow safety.
+  constexpr uint16_t kMaxComponentLabel = 65500;
   const auto& bands = params_.color_bands.bands[static_cast<std::size_t>(cid)];
   if (bands.empty()) {
     return;
@@ -107,8 +122,9 @@ void ZeroAllocHsvDetector::detect_single_color(
     uint8_t* const mask_row = mask + static_cast<std::size_t>(y) * w;
     for (int x = 0; x < w; ++x) {
       uint8_t hv = 0, sv = 0, vv = 0, hit = 0;
-      bgr_to_hsv_pixel(row_ptr[x * 3 + (is_rgb ? 2 : 0)], row_ptr[x * 3 + 1],
-                       row_ptr[x * 3 + (is_rgb ? 0 : 2)], hv, sv, vv);
+      const int base = x * kRgbChannels;
+      bgr_to_hsv_pixel(row_ptr[base + (is_rgb ? 2 : 0)], row_ptr[base + 1],
+                       row_ptr[base + (is_rgb ? 0 : 2)], hv, sv, vv);
       for (std::size_t bi = 0; bi < bands.size() && hit == 0; ++bi) {
         const HsvBand& bd = bands[bi];
         if (hv >= bd.h_lo && hv <= bd.h_hi && sv >= bd.s_lo && sv <= bd.s_hi &&
@@ -117,6 +133,7 @@ void ZeroAllocHsvDetector::detect_single_color(
       mask_row[x] = hit;
     }
   }
+  // Morphological open then close (erode->dilate->dilate->erode) denoises and fills holes.
   morph_3x3<false>(w, h, mask, tmp);
   morph_3x3<true>(w, h, tmp, mask);
   morph_3x3<true>(w, h, mask, tmp);
@@ -130,7 +147,7 @@ void ZeroAllocHsvDetector::detect_single_color(
       if (mask[idx] == 0 || labels[idx] != 0) {
         continue;
       }
-      if (next_label >= 65500) {
+      if (next_label >= kMaxComponentLabel) {
         return;
       }
       const uint16_t cur_label = next_label++;
@@ -170,9 +187,11 @@ bool ZeroAllocHsvDetector::detect(
     const std::span<const uint8_t> image_bytes, const int width, const int height,
     const int step_bytes, const ColorId query_color, FixedVec<Detection2D, 16>& out,
     const bool is_rgb) noexcept {
+  constexpr int kRgbChannels = 3;
   out.clear();
-  if (!configured() || width != width_ || height != height_ || step_bytes < width * 3 ||
-      image_bytes.size() < static_cast<std::size_t>(height - 1) * step_bytes + width * 3) {
+  if (!configured() || width != width_ || height != height_ ||
+      step_bytes < width * kRgbChannels ||
+      image_bytes.size() < static_cast<std::size_t>(height - 1) * step_bytes + width * kRgbChannels) {
     return false;
   }
   std::fill(label_buf_.begin(), label_buf_.end(), static_cast<uint16_t>(0));
