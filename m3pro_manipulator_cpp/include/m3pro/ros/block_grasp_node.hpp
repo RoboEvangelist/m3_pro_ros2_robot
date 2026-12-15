@@ -1,0 +1,109 @@
+#ifndef M3PRO_ROS_BLOCK_GRASP_NODE_HPP_
+#define M3PRO_ROS_BLOCK_GRASP_NODE_HPP_
+
+#include <arm_msgs/msg/arm_joint.hpp>
+#include <arm_msgs/msg/arm_joints.hpp>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/twist.hpp>
+#include <memory>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/float64.hpp>
+#include <std_msgs/msg/int16_multi_array.hpp>
+#include <std_msgs/msg/string.hpp>
+
+#include "m3pro/core/arm_state_estimator.hpp"
+#include "m3pro/core/collision_guard.hpp"
+#include "m3pro/core/grasp_controller.hpp"
+#include "m3pro/core/hsv_detector.hpp"
+#include "m3pro/core/ik_solver.hpp"
+#include "m3pro/core/kinematics.hpp"
+#include "m3pro/core/observability.hpp"
+#include "m3pro/core/perception_3d.hpp"
+#include "m3pro/ros/ros_command_sink.hpp"
+
+namespace m3pro::ros {
+
+class BlockGraspNode final : public rclcpp::Node {
+ public:
+  explicit BlockGraspNode(
+      const rclcpp::NodeOptions& options = rclcpp::NodeOptions(),
+      std::unique_ptr<m3pro::core::IBlockDetector2D> detector = nullptr);
+
+  m3pro::core::GraspSupervisorState supervisor_state() const noexcept {
+    return supervisor_->state();
+  }
+  const m3pro::core::PipelineMetrics& metrics() const noexcept { return *metrics_; }
+  const m3pro::core::BlockMeasurement3D& latest_measurement() const noexcept {
+    return latest_meas_;
+  }
+  const m3pro::core::IBlockDetector2D& detector() const noexcept { return *detector_; }
+  void trigger_control_tick_now() {
+    on_control_tick();
+    publish_diagnostics();
+  }
+
+ private:
+  void on_color_info(const sensor_msgs::msg::CameraInfo& msg);
+  void on_depth_info(const sensor_msgs::msg::CameraInfo& msg);
+  void on_arm6(const arm_msgs::msg::ArmJoints& msg);
+  void on_arm1(const arm_msgs::msg::ArmJoint& msg);
+  void on_prompt(const std_msgs::msg::String& msg);
+  void on_corner_xy(const std_msgs::msg::Int16MultiArray& msg);
+  bool build_depth_view(m3pro::core::DepthImageView& view) const noexcept;
+  void on_color_image(const sensor_msgs::msg::Image& msg);
+  void publish_block_measurement(const m3pro::core::BlockMeasurement3D& m);
+  void on_control_tick();
+  void publish_diagnostics();
+
+  std::shared_ptr<m3pro::core::M3ProKinematics> kin_{};
+  std::shared_ptr<const m3pro::core::CollisionGuard> guard_{};
+  std::shared_ptr<m3pro::core::GraspIkSolver> ik_solver_{};
+  std::shared_ptr<m3pro::core::ArmStateEstimator> estimator_{};
+  std::shared_ptr<m3pro::core::RingBufferTracer<1024>> tracer_{};
+  std::shared_ptr<m3pro::core::PipelineMetrics> metrics_{};
+  std::shared_ptr<RosCommandSink> cmd_sink_{};
+
+  std::unique_ptr<m3pro::core::IBlockDetector2D> detector_{};
+  std::unique_ptr<m3pro::core::DepthPoseEstimator3D> pose_estimator_{};
+  std::unique_ptr<m3pro::core::GraspSupervisor> supervisor_{};
+
+  m3pro::core::CameraIntrinsics color_intr_{};
+  m3pro::core::CameraIntrinsics depth_intr_{};
+  m3pro::core::ArmConfigurationSnapshot arm_snap_{};
+  m3pro::core::FixedVec<m3pro::core::Detection2D, 16> det_buf_{};
+  m3pro::core::BlockMeasurement3D latest_meas_{};
+  m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
+  bool has_external_bbox_{false};
+  m3pro::core::Detection2D external_bbox_{};
+  sensor_msgs::msg::Image::SharedPtr latest_depth_msg_{};
+
+  geometry_msgs::msg::PoseStamped block_pose_msg_{};
+  std_msgs::msg::Float64 dist_msg_{};
+  std_msgs::msg::String status_msg_{};
+
+  rclcpp::Publisher<arm_msgs::msg::ArmJoints>::SharedPtr arm6_pub_{};
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_{};
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr block_pose_pub_{};
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr block_dist_pub_{};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_{};
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_{};
+
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr color_info_sub_{};
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_info_sub_{};
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_{};
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr color_sub_{};
+  rclcpp::Subscription<arm_msgs::msg::ArmJoints>::SharedPtr arm6_sub_{};
+  rclcpp::Subscription<arm_msgs::msg::ArmJoint>::SharedPtr arm1_sub_{};
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr prompt_sub_{};
+  rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr corner_sub_{};
+
+  rclcpp::TimerBase::SharedPtr control_timer_{};
+  rclcpp::TimerBase::SharedPtr diag_timer_{};
+};
+
+}  // namespace m3pro::ros
+
+#endif  // M3PRO_ROS_BLOCK_GRASP_NODE_HPP_
