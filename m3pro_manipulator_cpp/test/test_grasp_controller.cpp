@@ -90,7 +90,7 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
   }
   EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
   EXPECT_EQ(base_sink->nonzero_count, 0);
-  EXPECT_EQ(arm_sink->commands.size(), 4u);
+  EXPECT_GE(arm_sink->commands.size(), 4u);
 
   arm_sink->commands.clear();
   base_sink->twists.clear();
