@@ -1,14 +1,32 @@
 # m3_pro_ros2_robot — custom overlays for the Yahboom ROSMASTER M3 Pro (ROS 2 Humble)
 
 Additive, **LAN‑only** custom code for the ROSMASTER M3 Pro (Jetson Orin NX 16GB).
-Both overlays are **additive**: they do **not** modify or replace any Yahboom
-package — they reuse the existing local nodes/topics/services and add only the
+All packages are **additive**: they do **not** modify or replace any Yahboom
+package — they reuse existing local nodes/topics/services and add only the
 missing pieces. Nothing here sends data off the local network.
 
 ```
 m3_pro_ros2_robot/
-  gemma4_overlay/    # local multimodal vision + voice (Gemma 4 + Piper)
-  grasp_overlay/     # prompt-driven object grasping (ports & adapters, ament package)
+  arm_msgs/               # Wire-compatible micro-ROS ArmJoint / ArmJoints messages
+  m3pro_manipulator_cpp/  # C++20 arm/gripper feedback, 3D pose & collision-safe grasp
+  scripts/                # Workstation colcon/coverage/check helpers (ws_tool.sh)
+  gemma4_overlay/         # local multimodal vision + voice (Gemma 4 + Piper)
+  grasp_overlay/          # prompt-driven object grasping (ports & adapters, ament package)
+```
+
+## m3pro_manipulator_cpp & arm_msgs — C++20 Workstation Feedback & Manipulation
+Real-time zero-allocation C++20 KDL kinematics, joint/gripper/EE state
+feedback (`/joint_states`, `/m3pro/ee_pose`, `/m3pro/gripper_state`), calibrated
+eye-in-hand RGB-D 3D block distance & pose estimation (`/m3pro/block_pose`,
+`/m3pro/block_distance_m`), self-collision guard (`CollisionGuard`), and
+arbitrary-pose/distance grasping (`dry_run:=true` default). See
+`m3pro_manipulator_cpp/README.md`.
+
+```bash
+bash scripts/ws_tool.sh check     # Inspect running ROS processes/nodes first
+bash scripts/ws_tool.sh build     # Release build with PCH (arm_msgs + m3pro_manipulator_cpp)
+bash scripts/ws_tool.sh test      # C++ unit suites + Python CLI tests
+bash scripts/ws_tool.sh coverage  # Debug build + gcov line coverage report
 ```
 
 ## gemma4_overlay — see & speak (fully on‑device)
@@ -35,7 +53,7 @@ Grasp executor modes (`arm_mode:` launch arg):
   **`dry_run:=true`** (logs the computed base‑frame target + IK, no motion) and
   **aborts on out‑of‑range IK** (never folds into the base).
 
-## Build / run on the robot
+## Build / run `grasp_overlay` on the robot
 `grasp_overlay` is an ament package; `gemma4_overlay` is loose scripts (colcon
 ignores it). Clone into a workspace `src/` and build only the package:
 ```bash
