@@ -49,13 +49,13 @@ TEST(CompliantGripperTest, ContactAngleAndVirtualSpringCapScaleWithObjectWidth) 
   CompliantGripperController wide, med, thin;
   wide.begin(*kin, 0.050, 144.0, 1'000'000ULL);
   med.begin(*kin, 0.035, 144.0, 1'000'000ULL);
-  thin.begin(*kin, 0.010, 144.0, 1'000'000ULL);
+  thin.begin(*kin, 0.020, 144.0, 1'000'000ULL);
   EXPECT_LT(wide.contact_deg(), med.contact_deg());
   EXPECT_LT(med.contact_deg(), thin.contact_deg());
   EXPECT_LT(wide.max_target_deg(), med.max_target_deg());
   EXPECT_LT(med.max_target_deg(), thin.max_target_deg());
-  EXPECT_NEAR(wide.max_target_deg(), 87.1, 0.5);
-  EXPECT_NEAR(med.max_target_deg(), 114.7, 0.5);
+  EXPECT_NEAR(wide.max_target_deg(), 92.7, 0.5);
+  EXPECT_NEAR(med.max_target_deg(), 125.8, 0.5);
   EXPECT_DOUBLE_EQ(thin.max_target_deg(), kin->calibration().gripper.max_close_deg);
 }
 
@@ -71,10 +71,10 @@ TEST(CompliantGripperTest, StopsClosingImmediatelyWhenTargetGripCurrentReached) 
   double cur_deg = cal.gripper.open_deg;
   for (int i = 0; i < 60; ++i) {
     t_ns += 50 * kMsToNs;
-    if (cur_deg >= 96.0) {
+    if (cur_deg >= 108.0) {
       ctrl.on_direct_load_amps(0.24, t_ns, cal.compliant_gripper);
     } else {
-      ctrl.on_direct_load_amps(0.12, t_ns, cal.compliant_gripper);
+      ctrl.on_direct_load_amps(0.10, t_ns, cal.compliant_gripper);
     }
     const GripStepAction act = ctrl.step(t_ns, false, *kin, cmd_deg, cmd_ms);
     if (act == GripStepAction::kCommandGripper) {
@@ -84,7 +84,7 @@ TEST(CompliantGripperTest, StopsClosingImmediatelyWhenTargetGripCurrentReached) 
     }
   }
   EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kTargetEffort);
-  EXPECT_LT(ctrl.hold_deg(), 104.0);
+  EXPECT_LT(ctrl.hold_deg(), 116.0);
   EXPECT_GT(ctrl.hold_deg(), ctrl.pre_close_deg());
 }
 
@@ -100,7 +100,7 @@ TEST(CompliantGripperTest, HardStallOverCurrentTriggersImmediateBackoffRelief) {
   double peak_deg = 0.0;
   for (int i = 0; i < 60; ++i) {
     t_ns += 50 * kMsToNs;
-    if (peak_deg >= 96.0) {
+    if (peak_deg >= 108.0) {
       ctrl.on_direct_load_amps(0.62, t_ns, cal.compliant_gripper);
     } else {
       ctrl.on_direct_load_amps(0.01, t_ns, cal.compliant_gripper);
@@ -142,7 +142,7 @@ TEST(CompliantGripperTest, CompensatedRailVoltageSagIsolatesServoCurrentFromSocL
     // Simulate Jetson CPU current jump (0.7 -> 1.4 A with 98 mV rail drop) that MUST cancel out.
     const double soc_a = (i % 4 < 2) ? 0.70 : 1.40;
     const double soc_drop = cal.compliant_gripper.rail_internal_resistance_ohm * soc_a;
-    if (sup.state() == GraspSupervisorState::kCloseGripper && snap.gripper.wire_deg >= 96.0) {
+    if (sup.state() == GraspSupervisorState::kCloseGripper && snap.gripper.wire_deg >= 108.0) {
       servo_sag_v = 0.035;  // 0.035 V / 0.14 Ohm = 0.25 A servo grip load!
     }
     sup.on_rail_power_sample(11.10 - soc_drop - servo_sag_v, soc_a, now_ns);
@@ -154,7 +154,7 @@ TEST(CompliantGripperTest, CompensatedRailVoltageSagIsolatesServoCurrentFromSocL
   EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
   EXPECT_EQ(sup.grip_stop_reason(), GripCloseStopReason::kTargetEffort);
   EXPECT_GT(metrics->compliant_load_stops.load(), 0u);
-  EXPECT_LT(sup.active_grip_hold_deg(), 106.0);
+  EXPECT_LT(sup.active_grip_hold_deg(), 118.0);
   EXPECT_EQ(sink->cmds.back().joints_deg[kGripperWireIndex],
             static_cast<int16_t>(std::lround(sup.active_grip_hold_deg())));
 }

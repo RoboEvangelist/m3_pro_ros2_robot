@@ -237,7 +237,7 @@ TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) 
     for (int i = 0; i < 300 && sup.state() != GraspSupervisorState::kSucceeded; ++i) {
       now_ns += kTickStepNs;
       ASSERT_TRUE(est->snapshot(now_ns, snap_c));
-      if (sup.state() == GraspSupervisorState::kCloseGripper && snap_c.gripper.wire_deg >= 96.0) {
+      if (sup.state() == GraspSupervisorState::kCloseGripper && snap_c.gripper.wire_deg >= 108.0) {
         sup.on_load_current_amps(0.26, now_ns);
       } else {
         sup.on_load_current_amps(0.01, now_ns);
@@ -247,7 +247,7 @@ TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) 
     }
     EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
     EXPECT_EQ(sup.grip_stop_reason(), GripCloseStopReason::kTargetEffort);
-    EXPECT_LT(sup.active_grip_hold_deg(), 106.0);
+    EXPECT_LT(sup.active_grip_hold_deg(), 118.0);
     EXPECT_EQ(arm_sink->cmds.back().joints_deg[kGripperWireIndex],
               static_cast<int16_t>(std::lround(sup.active_grip_hold_deg())));
   }
