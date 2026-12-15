@@ -1,0 +1,117 @@
+#ifndef M3PRO_CORE_STATUS_HPP_
+#define M3PRO_CORE_STATUS_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+#include "m3pro/core/fixed_containers.hpp"
+
+namespace m3pro::core {
+
+inline constexpr double kPi = 3.14159265358979323846;
+inline constexpr double kDegToRad = kPi / 180.0;
+inline constexpr double kRadToDeg = 180.0 / kPi;
+inline constexpr std::size_t kNumArmJoints = 5;
+inline constexpr std::size_t kNumWireServos = 6;
+inline constexpr std::size_t kNumUrdfJoints = 16;
+
+enum class StatusCode : uint8_t {
+  kOk = 0,
+  kInvalidArgument,
+  kFileNotFound,
+  kParseError,
+  kValidationFailed,
+  kOutOfRange,
+  kUnreachable,
+  kNoDetection,
+  kInvalidDepth,
+  kNotInitialized,
+  kTimeout,
+  kAborted,
+  kVerifyFailed,
+  kSelfCollision,
+};
+
+constexpr std::string_view status_code_name(const StatusCode code) noexcept {
+  switch (code) {
+    case StatusCode::kOk:
+      return "OK";
+    case StatusCode::kInvalidArgument:
+      return "INVALID_ARGUMENT";
+    case StatusCode::kFileNotFound:
+      return "FILE_NOT_FOUND";
+    case StatusCode::kParseError:
+      return "PARSE_ERROR";
+    case StatusCode::kValidationFailed:
+      return "VALIDATION_FAILED";
+    case StatusCode::kOutOfRange:
+      return "OUT_OF_RANGE";
+    case StatusCode::kUnreachable:
+      return "UNREACHABLE";
+    case StatusCode::kNoDetection:
+      return "NO_DETECTION";
+    case StatusCode::kInvalidDepth:
+      return "INVALID_DEPTH";
+    case StatusCode::kNotInitialized:
+      return "NOT_INITIALIZED";
+    case StatusCode::kTimeout:
+      return "TIMEOUT";
+    case StatusCode::kAborted:
+      return "ABORTED";
+    case StatusCode::kVerifyFailed:
+      return "VERIFY_FAILED";
+    case StatusCode::kSelfCollision:
+      return "SELF_COLLISION";
+  }
+  return "UNKNOWN";
+}
+
+template <typename T>
+struct Result {
+  bool ok{false};
+  StatusCode code{StatusCode::kNotInitialized};
+  FixedString<128> detail{};
+  T value{};
+
+  static constexpr Result<T> success(const T& val) noexcept {
+    Result<T> r;
+    r.ok = true;
+    r.code = StatusCode::kOk;
+    r.value = val;
+    return r;
+  }
+
+  static constexpr Result<T> error(const StatusCode err_code, const std::string_view msg) noexcept {
+    Result<T> r;
+    r.ok = false;
+    r.code = err_code;
+    r.detail.set(msg);
+    return r;
+  }
+};
+
+struct Status {
+  bool ok{false};
+  StatusCode code{StatusCode::kNotInitialized};
+  FixedString<128> detail{};
+
+  static constexpr Status success() noexcept {
+    Status s;
+    s.ok = true;
+    s.code = StatusCode::kOk;
+    return s;
+  }
+
+  static constexpr Status error(const StatusCode err_code, const std::string_view msg) noexcept {
+    Status s;
+    s.ok = false;
+    s.code = err_code;
+    s.detail.set(msg);
+    return s;
+  }
+};
+
+}  // namespace m3pro::core
+
+#endif  // M3PRO_CORE_STATUS_HPP_
