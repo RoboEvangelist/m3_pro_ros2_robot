@@ -9,6 +9,7 @@
 
 namespace m3pro::core {
 
+// Fixed-capacity stack vector guaranteeing zero dynamic allocations on real-time paths.
 template <typename T, std::size_t MaxN>
 class FixedVec {
  public:
@@ -57,6 +58,7 @@ class FixedVec {
   std::size_t size_{0};
 };
 
+// Fixed-capacity stack-allocated null-terminated string for hotpath diagnostics.
 template <std::size_t MaxN>
 class FixedString {
   static_assert(MaxN >= 2, "FixedString MaxN must allow null terminator.");

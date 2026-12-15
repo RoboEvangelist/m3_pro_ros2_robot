@@ -70,13 +70,17 @@ constexpr std::string_view stage_id_name(const StageId stage) noexcept {
   return "UNKNOWN";
 }
 
+inline constexpr std::size_t kTracePayloadSlots = 4;
+inline constexpr std::size_t kDefaultTraceCapacity = 1024;
+
+// Compact POD trace record so hotpath instrumentation avoids heap allocations.
 struct TraceEvent {
   uint64_t trace_id{0};
   uint32_t seq{0};
   uint64_t t_ns{0};
   StageId stage{StageId::kIdle};
   StatusCode status{StatusCode::kOk};
-  std::array<double, 4> values{0.0, 0.0, 0.0, 0.0};
+  std::array<double, kTracePayloadSlots> values{};
 };
 
 class ITracer {
@@ -90,7 +94,8 @@ class NullTracer final : public ITracer {
   void record(const TraceEvent& /*event*/) noexcept override {}
 };
 
-template <std::size_t Capacity = 1024>
+// Overwriting ring-buffer tracer; power-of-two capacity enables fast mask wrap-around.
+template <std::size_t Capacity = kDefaultTraceCapacity>
 class RingBufferTracer final : public ITracer {
   static_assert((Capacity & (Capacity - 1)) == 0 && Capacity > 0,
                 "RingBufferTracer Capacity must be a non-zero power of two.");

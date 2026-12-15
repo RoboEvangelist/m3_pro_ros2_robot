@@ -10,11 +10,24 @@
 namespace m3pro::core {
 
 inline constexpr double kPi = 3.14159265358979323846;
-inline constexpr double kDegToRad = kPi / 180.0;
-inline constexpr double kRadToDeg = 180.0 / kPi;
+inline constexpr double kHalfTurnDeg = 180.0;
+inline constexpr double kDegToRad = kPi / kHalfTurnDeg;
+inline constexpr double kRadToDeg = kHalfTurnDeg / kPi;
+// Hardware arm servos center at 90 deg for URDF zero angle (see M3Pro.urdf).
+inline constexpr double kUrdfZeroOffsetDeg = 90.0;
 inline constexpr std::size_t kNumArmJoints = 5;
 inline constexpr std::size_t kNumWireServos = 6;
+// M3Pro.urdf lists 16 revolute/mimic joints: 5 arm + 6 gripper/mimic + 5 camera/wheel zero-limit.
 inline constexpr std::size_t kNumUrdfJoints = 16;
+inline constexpr uint8_t kMinServoId = 1;
+inline constexpr uint8_t kGripperServoId = 6;
+inline constexpr std::size_t kGripperWireIndex = 5;
+inline constexpr uint64_t kMsToNs = 1'000'000ULL;
+inline constexpr uint64_t kSecToNs = 1'000'000'000ULL;
+inline constexpr double kNsToSec = 1e-9;
+inline constexpr double kSecToMs = 1000.0;
+inline constexpr double kMmToM = 0.001;
+inline constexpr double kMToMm = 1000.0;
 
 enum class StatusCode : uint8_t {
   kOk = 0,
