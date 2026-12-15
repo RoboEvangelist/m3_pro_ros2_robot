@@ -39,3 +39,11 @@ env/
 *.swp
 .idea/
 .vscode/
+
+# ── ROS 2 / C++ build & vendor URDF ────────────────────────────────────────
+build/
+install/
+log/
+.clangd/
+compile_commands.json
+m3pro_manipulator_cpp/config/M3Pro.urdf
