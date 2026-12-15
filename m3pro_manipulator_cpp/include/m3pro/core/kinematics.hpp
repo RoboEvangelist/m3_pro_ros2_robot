@@ -66,6 +66,7 @@ class M3ProKinematics {
 
   GripperFeedback gripper_deg_to_feedback(
       const double wire_deg, const bool is_moving, const bool object_in_jaws) const noexcept;
+  double width_to_contact_deg(const double width_m) const noexcept;
   double width_to_gripper_close_deg(const double width_m) const noexcept;
 
   static void fill_all_urdf_joint_positions(

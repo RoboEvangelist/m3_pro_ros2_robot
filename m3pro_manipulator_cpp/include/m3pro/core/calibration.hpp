@@ -148,6 +148,31 @@ struct DetectorParams {
   ColorBandTable color_bands{ColorBandTable::defaults()};
 };
 
+struct CompliantGripperParams {
+  bool enabled{true};
+  // Degrees outside geometric object surface where fast pre-close switches to slow stepping.
+  double pre_contact_clearance_deg{6.0};
+  // Virtual-spring compliance cap: max squeeze degrees past surface contact (F_max / k_jaw).
+  double max_compliance_squeeze_deg{34.0};
+  double nominal_step_deg{4.0};
+  double min_step_deg{1.0};
+  // Elastic relief degrees backed off upon reaching target grip current or hard stall.
+  double hold_relief_deg{1.0};
+  double stall_backoff_deg{2.5};
+  int64_t pre_close_time_ms{400};
+  int64_t step_period_ms{140};
+  int64_t step_settle_ms{150};
+  // Target steady-state servo load current (A) where closing stops (object gripped).
+  double target_grip_current_a{0.18};
+  // Hard stall over-current threshold (A) triggering immediate stall_backoff_deg relief.
+  double max_stall_current_a{0.48};
+  // Effective 3S battery + harness DC resistance (Ohm) converting compensated sag to Amps.
+  double rail_internal_resistance_ohm{0.14};
+  double load_ema_alpha{0.45};
+  uint32_t contact_confirm_samples{2};
+  int64_t telemetry_stale_ms{600};
+};
+
 struct SupervisorParams {
   uint32_t required_consistent_samples{3};
   double sample_spread_tol_m{0.025};
@@ -175,6 +200,7 @@ struct CalibrationConfig {
   SafetyEnvelopeParams safety{SafetyEnvelopeParams::defaults()};
   BaseApproachParams base_approach{};
   DetectorParams detector{};
+  CompliantGripperParams compliant_gripper{};
   SupervisorParams supervisor{};
 
   static CalibrationConfig defaults() noexcept;

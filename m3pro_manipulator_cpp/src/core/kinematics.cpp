@@ -140,6 +140,21 @@ GripperFeedback M3ProKinematics::gripper_deg_to_feedback(
       is_moving, object_in_jaws};
 }
 
+double M3ProKinematics::width_to_contact_deg(const double width_m) const noexcept {
+  constexpr double kFallbackHalfSpringFrac = 0.5;
+  if (!std::isfinite(width_m) || width_m <= calib_.gripper.min_graspable_width_m ||
+      width_m >= calib_.gripper.max_aperture_m) {
+    return std::clamp(
+        calib_.gripper.close_deg -
+            kFallbackHalfSpringFrac * calib_.compliant_gripper.max_compliance_squeeze_deg,
+        calib_.gripper.open_deg, calib_.gripper.max_close_deg);
+  }
+  const double frac = 1.0 - std::clamp(width_m / calib_.gripper.max_aperture_m, 0.0, 1.0);
+  const double deg =
+      calib_.gripper.min_deg + frac * (calib_.gripper.max_deg - calib_.gripper.min_deg);
+  return std::clamp(deg, calib_.gripper.open_deg, calib_.gripper.max_close_deg);
+}
+
 double M3ProKinematics::width_to_gripper_close_deg(const double width_m) const noexcept {
   if (!std::isfinite(width_m) || width_m <= calib_.gripper.min_graspable_width_m ||
       width_m >= calib_.gripper.max_aperture_m) {

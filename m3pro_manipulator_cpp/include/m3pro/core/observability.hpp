@@ -24,6 +24,7 @@ enum class StageId : uint8_t {
   kPregrasp,
   kDescendGrasp,
   kCloseGripper,
+  kCompliantGrip,
   kLift,
   kVerifyJaws,
   kSafetyReject,
@@ -54,6 +55,8 @@ constexpr std::string_view stage_id_name(const StageId stage) noexcept {
       return "DESCEND_GRASP";
     case StageId::kCloseGripper:
       return "CLOSE_GRIPPER";
+    case StageId::kCompliantGrip:
+      return "COMPLIANT_GRIP";
     case StageId::kLift:
       return "LIFT";
     case StageId::kVerifyJaws:
@@ -142,6 +145,7 @@ struct PipelineMetrics {
   std::atomic<uint64_t> grasp_successes{0};
   std::atomic<uint64_t> grasp_failures{0};
   std::atomic<uint64_t> safety_rejections{0};
+  std::atomic<uint64_t> compliant_load_stops{0};
   std::atomic<uint64_t> last_frame_latency_ns{0};
   std::atomic<uint64_t> max_frame_latency_ns{0};
 
@@ -163,6 +167,7 @@ struct PipelineMetrics {
     grasp_successes.store(0, std::memory_order_relaxed);
     grasp_failures.store(0, std::memory_order_relaxed);
     safety_rejections.store(0, std::memory_order_relaxed);
+    compliant_load_stops.store(0, std::memory_order_relaxed);
     last_frame_latency_ns.store(0, std::memory_order_relaxed);
     max_frame_latency_ns.store(0, std::memory_order_relaxed);
   }

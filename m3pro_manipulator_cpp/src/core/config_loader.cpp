@@ -173,6 +173,30 @@ void load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
   }
 }
 
+void load_compliant_gripper(const YAML::Node& root, CalibrationConfig& cfg) {
+  const YAML::Node cg = root["compliant_gripper"];
+  if (!cg) {
+    return;
+  }
+  read_opt(cg, "enabled", cfg.compliant_gripper.enabled);
+  read_doubles(cg, {
+      {"pre_contact_clearance_deg", &cfg.compliant_gripper.pre_contact_clearance_deg},
+      {"max_compliance_squeeze_deg", &cfg.compliant_gripper.max_compliance_squeeze_deg},
+      {"nominal_step_deg", &cfg.compliant_gripper.nominal_step_deg},
+      {"min_step_deg", &cfg.compliant_gripper.min_step_deg},
+      {"hold_relief_deg", &cfg.compliant_gripper.hold_relief_deg},
+      {"stall_backoff_deg", &cfg.compliant_gripper.stall_backoff_deg},
+      {"target_grip_current_a", &cfg.compliant_gripper.target_grip_current_a},
+      {"max_stall_current_a", &cfg.compliant_gripper.max_stall_current_a},
+      {"rail_internal_resistance_ohm", &cfg.compliant_gripper.rail_internal_resistance_ohm},
+      {"load_ema_alpha", &cfg.compliant_gripper.load_ema_alpha}});
+  read_opt(cg, "pre_close_time_ms", cfg.compliant_gripper.pre_close_time_ms);
+  read_opt(cg, "step_period_ms", cfg.compliant_gripper.step_period_ms);
+  read_opt(cg, "step_settle_ms", cfg.compliant_gripper.step_settle_ms);
+  read_opt(cg, "contact_confirm_samples", cfg.compliant_gripper.contact_confirm_samples);
+  read_opt(cg, "telemetry_stale_ms", cfg.compliant_gripper.telemetry_stale_ms);
+}
+
 }  // namespace
 
 Result<CalibrationConfig> load_and_validate_calibration(
@@ -216,6 +240,7 @@ Result<CalibrationConfig> load_and_validate_calibration(
     }
     load_gripper_and_workspace(root, cfg);
     load_safety_and_supervisor(root, cfg);
+    load_compliant_gripper(root, cfg);
     if (const YAML::Node det = root["detector"]) {
       read_opt(det, "min_area_px", cfg.detector.min_area_px);
       read_opt(det, "conf_area_px", cfg.detector.conf_area_px);

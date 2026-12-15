@@ -76,6 +76,16 @@ Status CalibrationConfig::validate() const noexcept {
       supervisor.arm_step_timeout_ms <= 0 || supervisor.min_arm_motion_observe_ms < 0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid supervisor parameters");
   }
+  const auto& cg = compliant_gripper;
+  if (cg.pre_contact_clearance_deg < 0.0 || cg.max_compliance_squeeze_deg <= 0.0 ||
+      cg.min_step_deg <= 0.0 || cg.nominal_step_deg < cg.min_step_deg ||
+      cg.hold_relief_deg < 0.0 || cg.stall_backoff_deg < 0.0 || cg.pre_close_time_ms <= 0 ||
+      cg.step_period_ms <= 0 || cg.step_settle_ms < 0 || cg.telemetry_stale_ms <= 0 ||
+      cg.target_grip_current_a <= 0.0 || cg.max_stall_current_a <= cg.target_grip_current_a ||
+      cg.rail_internal_resistance_ohm <= 0.0 || cg.load_ema_alpha <= 0.0 ||
+      cg.load_ema_alpha > 1.0 || cg.contact_confirm_samples == 0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid compliant_gripper parameters");
+  }
   return Status::success();
 }
 
