@@ -15,6 +15,7 @@ void GraspIkSolver::init(
   guard_ = std::move(guard);
 }
 
+// Damped least-squares (Levenberg-Marquardt) 4-DOF IK refinement with fixed wrist roll q5.
 bool GraspIkSolver::refine_ik_for_pitch(
     const Eigen::Vector3d& target_base,
     const double desired_pitch_rad,
@@ -26,9 +27,22 @@ bool GraspIkSolver::refine_ik_for_pitch(
     double& pitch_err_out) const noexcept {
   constexpr int kMaxIter = 25;
   constexpr double kEpsJac = 1e-6;
-  const double pitch_weight = lock_pitch ? 0.12 : 0.0;
-  double lambda = 1e-3;
-  q_io[4] = fixed_q5;
+  constexpr std::size_t kPositionDofCount = 4;
+  constexpr std::size_t kWristRollJointIdx = 4;
+  constexpr double kPitchResidualWeight = 0.12;
+  constexpr double kInitialDamping = 1e-3;
+  constexpr double kMinDamping = 1e-6;
+  constexpr double kMaxDamping = 1e2;
+  constexpr double kDampingDecay = 0.5;
+  constexpr double kDampingGrowth = 4.0;
+  constexpr double kInitialLargeErr = 1e9;
+  constexpr double kEarlyPosTolM = 1e-4;
+  constexpr double kEarlyPitchTolRad = 2e-3;
+  constexpr double kMaxStepRad = 0.35;
+
+  const double pitch_weight = lock_pitch ? kPitchResidualWeight : 0.0;
+  double lambda = kInitialDamping;
+  q_io[kWristRollJointIdx] = fixed_q5;
 
   ArmFkResult fk;
   ArmFkResult fk_pert;
@@ -54,20 +68,20 @@ bool GraspIkSolver::refine_ik_for_pitch(
   };
 
   Eigen::Vector4d res = Eigen::Vector4d::Zero();
-  double cur_pos_err = 1e9, cur_pitch_err = 1e9;
+  double cur_pos_err = kInitialLargeErr, cur_pitch_err = kInitialLargeErr;
   if (!compute_residual(q_io, res, cur_pos_err, cur_pitch_err)) {
     return false;
   }
 
   for (int iter = 0; iter < kMaxIter; ++iter) {
-    if (cur_pos_err < 1e-4 && (!lock_pitch || cur_pitch_err < 2e-3)) {
+    if (cur_pos_err < kEarlyPosTolM && (!lock_pitch || cur_pitch_err < kEarlyPitchTolRad)) {
       break;
     }
     Eigen::Matrix4d jac = Eigen::Matrix4d::Zero();
     const double cur_pitch = std::atan2(
         -fk.gripping_base.rot(2, 0),
         std::hypot(fk.gripping_base.rot(0, 0), fk.gripping_base.rot(1, 0)));
-    for (std::size_t j = 0; j < 4; ++j) {
+    for (std::size_t j = 0; j < kPositionDofCount; ++j) {
       JointArray5 q_p = q_io;
       q_p[j] += kEpsJac;
       kin_->forward_kinematics(q_p, fk_pert);
@@ -84,21 +98,21 @@ bool GraspIkSolver::refine_ik_for_pitch(
     const Eigen::Vector4d dq = jtj.ldlt().solve(jac.transpose() * res);
 
     JointArray5 q_next = q_io;
-    for (std::size_t j = 0; j < 4; ++j) {
-      const double step = std::clamp(dq(static_cast<Eigen::Index>(j)), -0.35, 0.35);
+    for (std::size_t j = 0; j < kPositionDofCount; ++j) {
+      const double step = std::clamp(dq(static_cast<Eigen::Index>(j)), -kMaxStepRad, kMaxStepRad);
       q_next[j] = std::clamp(q_io[j] + step, segs[j].lower_rad, segs[j].upper_rad);
     }
     Eigen::Vector4d next_res;
-    double next_pos_err = 1e9, next_pitch_err = 1e9;
+    double next_pos_err = kInitialLargeErr, next_pitch_err = kInitialLargeErr;
     compute_residual(q_next, next_res, next_pos_err, next_pitch_err);
     if (next_res.squaredNorm() < res.squaredNorm()) {
       q_io = q_next;
       res = next_res;
       cur_pos_err = next_pos_err;
       cur_pitch_err = next_pitch_err;
-      lambda = std::max(1e-6, lambda * 0.5);
+      lambda = std::max(kMinDamping, lambda * kDampingDecay);
     } else {
-      lambda = std::min(1e2, lambda * 4.0);
+      lambda = std::min(kMaxDamping, lambda * kDampingGrowth);
     }
   }
   pos_err_out = cur_pos_err;
@@ -111,6 +125,19 @@ bool GraspIkSolver::solve_grasp_ik(
     const double object_yaw_base_rad,
     const GraspIkOptions& opts,
     GraspIkSolution& out) const noexcept {
+  constexpr double kMinPlanarReachM = 0.05;
+  constexpr double kReachMarginM = 0.01;
+  constexpr double kBaseYawMarginRad = 0.06;
+  constexpr double kWristReachMarginM = 0.025;
+  constexpr double kMinWristNormM = 1e-4;
+  constexpr double kHalfPi = 0.5 * kPi;
+  constexpr double kInitialLargeErr = 1e9;
+  constexpr std::size_t kWristRollJointIdx = 4;
+  constexpr std::size_t kPitchCandidateCount = 9;
+  // Sweep top-down approach pitches first to minimize obstacle sweep while remaining flexible.
+  static constexpr std::array<double, kPitchCandidateCount> kPitchSweepDeg{
+      84.0, 76.0, 68.0, 60.0, 52.0, 44.0, 36.0, 26.0, 14.0};
+
   out = GraspIkSolution{};
   if (kin_ == nullptr || !kin_->initialized() || !target_base.allFinite() ||
       !std::isfinite(object_yaw_base_rad)) {
@@ -126,27 +153,27 @@ bool GraspIkSolver::solve_grasp_ik(
   const double dy = target_base.y() - arm1_orig.y();
   const double r_t = std::hypot(dx, dy);
   const double l2 = kin_->l2(), l3 = kin_->l3(), l4_tcp = kin_->l4_tcp();
-  if (r_t < 0.05 || r_t > (l2 + l3 + l4_tcp + 0.01)) {
+  if (r_t < kMinPlanarReachM || r_t > (l2 + l3 + l4_tcp + kReachMarginM)) {
     return false;
   }
   const auto& segs = kin_->arm_segments();
   const double q1_raw = std::atan2(dy, dx);
-  if (q1_raw < segs[0].lower_rad - 0.06 || q1_raw > segs[0].upper_rad + 0.06) {
+  if (q1_raw < segs[0].lower_rad - kBaseYawMarginRad ||
+      q1_raw > segs[0].upper_rad + kBaseYawMarginRad) {
     return false;
   }
   const double q1_seed = std::clamp(q1_raw, segs[0].lower_rad, segs[0].upper_rad);
 
-  static constexpr std::array<double, 9> kPitchSweepDeg{
-      84.0, 76.0, 68.0, 60.0, 52.0, 44.0, 36.0, 26.0, 14.0};
   const std::size_t n_candidates = opts.use_fixed_pitch ? 1 : kPitchSweepDeg.size();
 
+  // Three-stage solve: analytical 2-link planar seed -> 4-DOF DLS -> q5 wrist alignment + polish.
   for (std::size_t idx = 0; idx < n_candidates; ++idx) {
     const double phi =
         opts.use_fixed_pitch ? opts.fixed_pitch_rad : (kPitchSweepDeg[idx] * kDegToRad);
     const double r_w = (r_t - kin_->shoulder_r_offset()) - l4_tcp * std::cos(phi);
     const double z_w = (target_base.z() - kin_->shoulder_z()) + l4_tcp * std::sin(phi);
     const double d_w = std::hypot(r_w, z_w);
-    if (d_w > (l2 + l3 + 0.025) || d_w < 1e-4) {
+    if (d_w > (l2 + l3 + kWristReachMarginM) || d_w < kMinWristNormM) {
       continue;
     }
     const double beta =
@@ -156,7 +183,7 @@ bool GraspIkSolver::solve_grasp_ik(
       const double b = static_cast<double>(elbow_sign) * beta;
       const double theta2 =
           std::atan2(r_w, z_w) - std::atan2(l3 * std::sin(b), l2 + l3 * std::cos(b));
-      const double theta4 = (phi + 0.5 * kPi) - theta2 - b;
+      const double theta4 = (phi + kHalfPi) - theta2 - b;
       JointArray5 q_try{
           q1_seed,
           std::clamp(-theta2, segs[1].lower_rad, segs[1].upper_rad),
@@ -164,14 +191,14 @@ bool GraspIkSolver::solve_grasp_ik(
           std::clamp(-theta4, segs[3].lower_rad, segs[3].upper_rad),
           0.0};
 
-      double pos_err = 1e9, pitch_err = 1e9, jaw_err = 0.0;
+      double pos_err = kInitialLargeErr, pitch_err = kInitialLargeErr, jaw_err = 0.0;
       if (!refine_ik_for_pitch(target_base, phi, opts, 0.0, true, q_try, pos_err, pitch_err)) {
         continue;
       }
       solve_wrist_roll(object_yaw_base_rad, q_try, jaw_err);
       // Polish 4-DOF position after rotating wrist roll q5 to absorb 0.67 mm Gripping offset.
       if (!refine_ik_for_pitch(
-              target_base, phi, opts, q_try[4], true, q_try, pos_err, pitch_err)) {
+              target_base, phi, opts, q_try[kWristRollJointIdx], true, q_try, pos_err, pitch_err)) {
         continue;
       }
       const JointArray5 kin_deg = urdf_rad_to_kin_deg(q_try);
