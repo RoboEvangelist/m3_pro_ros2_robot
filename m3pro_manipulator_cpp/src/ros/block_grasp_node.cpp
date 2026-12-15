@@ -1,0 +1,164 @@
+#include "m3pro/ros/block_grasp_node.hpp"
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "m3pro/core/config_loader.hpp"
+
+namespace m3pro::ros {
+
+BlockGraspNode::BlockGraspNode(
+    const rclcpp::NodeOptions& options,
+    std::unique_ptr<m3pro::core::IBlockDetector2D> detector)
+    : Node("m3pro_block_grasp_node", options), detector_(std::move(detector)) {
+  const std::string pkg_share =
+      ament_index_cpp::get_package_share_directory("m3pro_manipulator_cpp");
+  const auto decl_str = [&](const char* name, const std::string& def) {
+    return declare_parameter<std::string>(name, def);
+  };
+  const std::string urdf_path = decl_str("urdf_path", pkg_share + "/config/M3Pro.urdf");
+  const std::string offset_path =
+      decl_str("offset_yaml_path", pkg_share + "/config/offset_value.yaml");
+  const std::string cfg_path =
+      decl_str("config_yaml_path", pkg_share + "/config/manipulator_config.yaml");
+  const bool dry_run = declare_parameter<bool>("dry_run", true);
+  const std::string def_color = decl_str("default_target_color", "any");
+
+  const auto cal_res =
+      m3pro::core::load_and_validate_calibration(urdf_path, offset_path, cfg_path);
+  if (!cal_res.ok) {
+    throw std::runtime_error(
+        std::string("Calibration load failed: ") + std::string(cal_res.detail.view()));
+  }
+  kin_ = std::make_shared<m3pro::core::M3ProKinematics>();
+  const auto kin_st = kin_->init_from_urdf(urdf_path, cal_res.value);
+  if (!kin_st.ok) {
+    throw std::runtime_error(
+        std::string("Kinematics init failed: ") + std::string(kin_st.detail.view()));
+  }
+
+  guard_ = std::make_shared<m3pro::core::CollisionGuard>();
+  ik_solver_ = std::make_shared<m3pro::core::GraspIkSolver>();
+  ik_solver_->init(kin_, guard_);
+  estimator_ = std::make_shared<m3pro::core::ArmStateEstimator>();
+  estimator_->init(kin_, steady_now_ns());
+  tracer_ = std::make_shared<m3pro::core::RingBufferTracer<1024>>();
+  metrics_ = std::make_shared<m3pro::core::PipelineMetrics>();
+
+  if (!detector_) {
+    detector_ = std::make_unique<m3pro::core::ZeroAllocHsvDetector>();
+  }
+  pose_estimator_ = std::make_unique<m3pro::core::DepthPoseEstimator3D>();
+  pose_estimator_->init(kin_, tracer_, metrics_);
+  supervisor_ = std::make_unique<m3pro::core::GraspSupervisor>();
+
+  block_pose_msg_.header.frame_id = "base_link";
+  const std::string arm6_topic = decl_str("arm6_topic", "/arm6_joints");
+  const std::string arm1_topic = decl_str("arm1_topic", "/arm_joint");
+  arm6_pub_ = create_publisher<arm_msgs::msg::ArmJoints>(arm6_topic, 10);
+  cmd_vel_pub_ =
+      create_publisher<geometry_msgs::msg::Twist>(decl_str("cmd_vel_topic", "/cmd_vel"), 10);
+  block_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/block_pose", 10);
+  block_dist_pub_ = create_publisher<std_msgs::msg::Float64>("/m3pro/block_distance_m", 10);
+  status_pub_ = create_publisher<std_msgs::msg::String>("/m3pro/grasp_status", 10);
+  diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
+
+  cmd_sink_ = std::make_shared<RosCommandSink>(
+      arm6_pub_, cmd_vel_pub_, kin_, guard_, estimator_, metrics_, get_logger());
+  m3pro::core::GraspSupervisorConfig sup_cfg;
+  sup_cfg.dry_run = dry_run;
+  supervisor_->init(kin_, ik_solver_, guard_, cmd_sink_, cmd_sink_, tracer_, metrics_, sup_cfg);
+  active_color_ = m3pro::core::color_id_from_text(def_color);
+
+  const auto sensor_qos = rclcpp::SensorDataQoS();
+  color_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      decl_str("color_info_topic", "/camera/color/camera_info"), sensor_qos,
+      [this](const sensor_msgs::msg::CameraInfo::SharedPtr msg) { on_color_info(*msg); });
+  depth_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      decl_str("depth_info_topic", "/camera/depth/camera_info"), sensor_qos,
+      [this](const sensor_msgs::msg::CameraInfo::SharedPtr msg) { on_depth_info(*msg); });
+  depth_sub_ = create_subscription<sensor_msgs::msg::Image>(
+      decl_str("depth_image_topic", "/camera/depth/image_raw"), sensor_qos,
+      [this](const sensor_msgs::msg::Image::SharedPtr msg) { latest_depth_msg_ = msg; });
+  color_sub_ = create_subscription<sensor_msgs::msg::Image>(
+      decl_str("color_image_topic", "/camera/color/image_raw"), sensor_qos,
+      [this](const sensor_msgs::msg::Image::SharedPtr msg) { on_color_image(*msg); });
+  arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
+      arm6_topic, 10, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
+  arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
+      arm1_topic, 10, [this](const arm_msgs::msg::ArmJoint::SharedPtr msg) { on_arm1(*msg); });
+  prompt_sub_ = create_subscription<std_msgs::msg::String>(
+      decl_str("prompt_topic", "/grasp_prompt"), 10,
+      [this](const std_msgs::msg::String::SharedPtr msg) { on_prompt(*msg); });
+  corner_sub_ = create_subscription<std_msgs::msg::Int16MultiArray>(
+      decl_str("corner_xy_topic", "/corner_xy"), 10,
+      [this](const std_msgs::msg::Int16MultiArray::SharedPtr msg) { on_corner_xy(*msg); });
+
+  control_timer_ =
+      create_wall_timer(std::chrono::milliseconds(50), [this]() { on_control_tick(); });
+  diag_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() { publish_diagnostics(); });
+
+  const auto cname = m3pro::core::color_id_name(active_color_);
+  RCLCPP_INFO(
+      get_logger(), "m3pro_block_grasp_node ready (dry_run=%s, default_color=%.*s)",
+      sup_cfg.dry_run ? "true" : "false", static_cast<int>(cname.size()), cname.data());
+}
+
+void BlockGraspNode::on_color_info(const sensor_msgs::msg::CameraInfo& msg) {
+  color_intr_ = {msg.k[0], msg.k[4], msg.k[2], msg.k[5],
+                 static_cast<int>(msg.width), static_cast<int>(msg.height)};
+}
+
+void BlockGraspNode::on_depth_info(const sensor_msgs::msg::CameraInfo& msg) {
+  depth_intr_ = {msg.k[0], msg.k[4], msg.k[2], msg.k[5],
+                 static_cast<int>(msg.width), static_cast<int>(msg.height)};
+}
+
+void BlockGraspNode::on_arm6(const arm_msgs::msg::ArmJoints& msg) {
+  const m3pro::core::ServoWireCommand wire{
+      {msg.joint1, msg.joint2, msg.joint3, msg.joint4, msg.joint5, msg.joint6}, msg.time};
+  estimator_->on_arm6_wire_command(wire, steady_now_ns());
+}
+
+void BlockGraspNode::on_arm1(const arm_msgs::msg::ArmJoint& msg) {
+  const m3pro::core::SingleServoWireCommand cmd{msg.id, msg.joint, msg.time};
+  estimator_->on_single_servo_wire_command(cmd, steady_now_ns());
+}
+
+void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
+  const uint64_t t_now = steady_now_ns();
+  has_external_bbox_ = false;
+  if (m3pro::core::contains_ascii_icase(msg.data, "abort") ||
+      m3pro::core::contains_ascii_icase(msg.data, "stop") ||
+      m3pro::core::contains_ascii_icase(msg.data, "cancel")) {
+    supervisor_->abort(t_now);
+    return;
+  }
+  active_color_ = m3pro::core::color_id_from_text(msg.data);
+  supervisor_->start_grasp(active_color_, t_now);
+}
+
+void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
+  if (msg.data.size() < 4) {
+    return;
+  }
+  external_bbox_ = m3pro::core::Detection2D{};
+  external_bbox_.x1 = std::min<int>(msg.data[0], msg.data[2]);
+  external_bbox_.y1 = std::min<int>(msg.data[1], msg.data[3]);
+  external_bbox_.x2 = std::max<int>(msg.data[0], msg.data[2]);
+  external_bbox_.y2 = std::max<int>(msg.data[1], msg.data[3]);
+  external_bbox_.cx = 0.5f * static_cast<float>(external_bbox_.x1 + external_bbox_.x2);
+  external_bbox_.cy = 0.5f * static_cast<float>(external_bbox_.y1 + external_bbox_.y2);
+  external_bbox_.area_px = static_cast<uint32_t>(
+      std::max(1, external_bbox_.x2 - external_bbox_.x1) *
+      std::max(1, external_bbox_.y2 - external_bbox_.y1));
+  external_bbox_.confidence = 1.0f;
+  has_external_bbox_ = true;
+  supervisor_->start_grasp(m3pro::core::ColorId::kAny, steady_now_ns());
+}
+
+}  // namespace m3pro::ros
