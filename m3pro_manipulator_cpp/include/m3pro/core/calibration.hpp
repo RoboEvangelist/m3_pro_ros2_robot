@@ -1,0 +1,156 @@
+#ifndef M3PRO_CORE_CALIBRATION_HPP_
+#define M3PRO_CORE_CALIBRATION_HPP_
+
+#include <Eigen/Core>
+#include <array>
+#include <cstdint>
+
+#include "m3pro/core/fixed_containers.hpp"
+#include "m3pro/core/perception_types.hpp"
+#include "m3pro/core/types.hpp"
+
+namespace m3pro::core {
+
+struct ColorBandTable {
+  std::array<FixedVec<HsvBand, 2>, static_cast<std::size_t>(ColorId::kCount)> bands{};
+
+  static constexpr ColorBandTable defaults() noexcept {
+    ColorBandTable table;
+    table.bands[static_cast<std::size_t>(ColorId::kGreen)].try_push(
+        HsvBand{40, 50, 40, 100, 255, 255});
+    table.bands[static_cast<std::size_t>(ColorId::kYellow)].try_push(
+        HsvBand{20, 80, 80, 34, 255, 255});
+    table.bands[static_cast<std::size_t>(ColorId::kRed)].try_push(
+        HsvBand{0, 90, 60, 10, 255, 255});
+    table.bands[static_cast<std::size_t>(ColorId::kRed)].try_push(
+        HsvBand{170, 90, 60, 179, 255, 255});
+    table.bands[static_cast<std::size_t>(ColorId::kBlue)].try_push(
+        HsvBand{100, 90, 40, 130, 255, 255});
+    table.bands[static_cast<std::size_t>(ColorId::kOrange)].try_push(
+        HsvBand{10, 100, 90, 20, 255, 255});
+    return table;
+  }
+};
+
+struct Aabb3D {
+  std::array<double, 3> min_pt{};
+  std::array<double, 3> max_pt{};
+
+  constexpr bool valid() const noexcept {
+    for (std::size_t i = 0; i < 3; ++i) {
+      if (!(min_pt[i] < max_pt[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+struct SafetyEnvelopeParams {
+  Aabb3D rear_screen_guard{{-0.175, -0.105, 0.175}, {-0.062, 0.105, 0.380}};
+  Aabb3D chassis_lower_wheels_guard{{-0.155, -0.130, 0.000}, {0.118, 0.130, 0.088}};
+  Aabb3D chassis_mid_camera_guard{{-0.150, -0.114, 0.088}, {0.102, 0.114, 0.130}};
+  Aabb3D chassis_upper_deck_guard{{-0.155, -0.095, 0.130}, {0.074, 0.095, 0.185}};
+  Aabb3D front_right_lidar_guard{{0.078, -0.118, 0.095}, {0.134, -0.062, 0.158}};
+  Aabb3D rear_left_lidar_guard{{-0.146, 0.062, 0.095}, {-0.086, 0.118, 0.158}};
+
+  double floor_link_min_z_m{0.045};
+  double floor_dcw2_min_z_m{0.048};
+  double floor_wrist5_min_z_m{0.040};
+  double floor_gripper_body_min_z_m{0.025};
+  double floor_gripper_tcp_min_z_m{0.012};
+
+  double link_sphere_radius_m{0.020};
+  double wrist4_sphere_radius_m{0.022};
+  double dcw2_sphere_radius_m{0.036};
+  double wrist5_sphere_radius_m{0.024};
+  int trajectory_interp_steps{10};
+
+  static constexpr SafetyEnvelopeParams defaults() noexcept { return SafetyEnvelopeParams{}; }
+};
+
+struct ArmCalibrationParams {
+  JointArray5 init_kin_deg{90.0, 130.0, 0.0, 5.0, 90.0};
+  JointArray5 lift_kin_deg{90.0, 135.0, 15.0, 20.0, 90.0};
+  JointArray5 kin_min_deg{0.0, 0.0, 0.0, 0.0, 0.0};
+  JointArray5 kin_max_deg{180.0, 180.0, 180.0, 180.0, 180.0};
+  double max_slew_deg_per_sec{90.0};
+  std::array<int16_t, 6> servo_mid_pulses{2000, 2000, 2000, 2000, 1486, 3100};
+  int16_t move_time_ms{1800};
+  int16_t gripper_time_ms{1200};
+  int64_t settle_margin_ms{250};
+};
+
+struct GripperCalibrationParams {
+  double open_deg{30.0};
+  double close_deg{142.0};
+  double min_deg{30.0};
+  double max_deg{180.0};
+  double min_close_deg{132.0};
+  double max_close_deg{155.0};
+  double max_aperture_m{0.068};
+  double urdf_rlink1_open_rad{0.0};
+  double urdf_rlink1_close_rad{-0.95};
+  bool verify_enabled{false};
+  double verify_min_depth_m{0.07};
+  double verify_max_depth_m{0.20};
+  double verify_min_valid_ratio{0.15};
+};
+
+struct WorkspaceParams {
+  double min_reach_r_m{0.13};
+  double max_reach_r_m{0.29};
+  double sweet_spot_x_m{0.195};
+  double sweet_spot_y_tol_m{0.035};
+  double min_grasp_z_m{0.012};
+  double max_grasp_z_m{0.28};
+  double min_link_z_m{0.045};
+  double pregrasp_z_offset_m{0.055};
+  double grasp_z_offset_m{0.0};
+};
+
+struct BaseApproachParams {
+  double kp_x{0.45};
+  double kp_y{0.45};
+  double kp_yaw{0.70};
+  double max_vx_mps{0.12};
+  double max_vy_mps{0.10};
+  double max_wz_rps{0.35};
+  double max_accel_linear_mps2{0.25};
+  double max_accel_angular_rps2{0.80};
+  double x_tol_m{0.025};
+  double y_tol_m{0.030};
+  double yaw_tol_rad{0.12};
+  int64_t target_lost_timeout_ms{1500};
+  int64_t approach_timeout_ms{20000};
+};
+
+struct DetectorParams {
+  uint32_t min_area_px{600};
+  uint32_t conf_area_px{3000};
+  ColorBandTable color_bands{ColorBandTable::defaults()};
+};
+
+struct CalibrationConfig {
+  Eigen::Vector3d cartesian_offset_base{0.0015198645076754946, 0.012559921068597654,
+                                        -0.007798918843360335};
+  SE3Pose end_to_cam_optical{};
+  Eigen::Vector3d color_to_depth_translation_m{0.0121417, 0.0000073, 0.0016732};
+  double min_depth_m{0.08};
+  double max_depth_m{2.50};
+  double floor_z_m{0.00};
+  double floor_margin_m{0.008};
+  ArmCalibrationParams arm{};
+  GripperCalibrationParams gripper{};
+  WorkspaceParams workspace{};
+  SafetyEnvelopeParams safety{SafetyEnvelopeParams::defaults()};
+  BaseApproachParams base_approach{};
+  DetectorParams detector{};
+
+  static CalibrationConfig defaults() noexcept;
+  Status validate() const noexcept;
+};
+
+}  // namespace m3pro::core
+
+#endif  // M3PRO_CORE_CALIBRATION_HPP_
