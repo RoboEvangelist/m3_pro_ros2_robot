@@ -25,6 +25,7 @@ from std_msgs.msg import Float64, Float64MultiArray, String
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = PKG_ROOT / "scripts" / "m3pro_ctl.py"
+POWER_SCRIPT_PATH = PKG_ROOT / "scripts" / "m3pro_power_monitor.py"
 LAUNCH_PATH = PKG_ROOT / "launch" / "m3pro_workstation.launch.py"
 
 
@@ -38,6 +39,7 @@ def _load_mod(name: str, path: Path):
 
 
 m3pro_ctl = _load_mod("m3pro_ctl", SCRIPT_PATH)
+m3pro_power = _load_mod("m3pro_power_monitor", POWER_SCRIPT_PATH)
 m3pro_launch = _load_mod("m3pro_workstation_launch", LAUNCH_PATH)
 
 
@@ -159,8 +161,13 @@ class TestM3ProCtl(unittest.TestCase):
 
     manip = yaml.safe_load((cfg_dir / "manipulator_config.yaml").read_text(encoding="utf-8"))
     for key in ("hand_eye", "camera", "arm", "gripper", "workspace", "base_approach",
-                "detector", "safety", "supervisor"):
+                "detector", "compliant_gripper", "safety", "supervisor"):
       self.assertIn(key, manip)
+    cg = manip["compliant_gripper"]
+    self.assertGreater(cg["max_compliance_squeeze_deg"], 0.0)
+    self.assertGreater(cg["max_stall_current_a"], cg["target_grip_current_a"])
+    self.assertGreater(cg["rail_internal_resistance_ohm"], 0.0)
+    self.assertGreaterEqual(cg["contact_confirm_samples"], 1)
     self.assertEqual(len(manip["arm"]["init_kin_deg"]), 5)
     self.assertEqual(len(manip["arm"]["lift_kin_deg"]), 5)
     ws = manip["workspace"]
@@ -186,6 +193,10 @@ class TestM3ProCtl(unittest.TestCase):
     gr_p = rparams["m3pro_block_grasp_node"]["ros__parameters"]
     self.assertEqual(fb_p["arm6_topic"], gr_p["arm6_topic"])
     self.assertEqual(fb_p["arm1_topic"], gr_p["arm1_topic"])
+    self.assertIn("m3pro_power_monitor", rparams)
+    pm_p = rparams["m3pro_power_monitor"]["ros__parameters"]
+    self.assertEqual(pm_p["gripper_load_topic"], gr_p["gripper_load_topic"])
+    self.assertEqual(pm_p["rail_voltage_topic"], gr_p["rail_voltage_topic"])
     off = yaml.safe_load((cfg_dir / "offset_value.yaml").read_text(encoding="utf-8"))
     for k in ("x_offset", "y_offset", "z_offset"):
       self.assertIn(k, off)
@@ -249,6 +260,42 @@ class TestM3ProCtl(unittest.TestCase):
       prompt_out.unlink(missing_ok=True)
       if not rclpy.ok():
         rclpy.init()
+
+  def test_power_monitor_estimator_and_ros_node(self) -> None:
+    est = m3pro_power.RailLoadEstimator(
+        rail_resistance_ohm=0.14, baseline_alpha=0.05, freeze_delta_v=0.018, load_ema_alpha=0.5)
+    # Idle calibration followed by a SoC current spike (0.7 -> 1.4 A, -98 mV): load must stay ~0 A.
+    est.update(11000.0, 700.0)
+    _, _, load_soc = est.update(10902.0, 1400.0)
+    self.assertAlmostEqual(load_soc, 0.0, places=3)
+    # Pure 42 mV servo sag at constant SoC current -> 0.30 A raw -> >0.14 A EMA on first step.
+    for _ in range(4):
+      _, _, load_servo = est.update(10958.0, 700.0)
+    self.assertGreater(load_servo, 0.25)
+
+    with tempfile.TemporaryDirectory() as tmpd:
+      vp, cp = Path(tmpd) / "in1_input", Path(tmpd) / "curr1_input"
+      vp.write_text("11000\n", encoding="utf-8")
+      cp.write_text("700\n", encoding="utf-8")
+      from rclpy.parameter import Parameter
+      node = m3pro_power.PowerMonitorNode(parameter_overrides=[
+          Parameter("hwmon_voltage_mv_path", value=str(vp)),
+          Parameter("hwmon_current_ma_path", value=str(cp)),
+      ])
+      from std_msgs.msg import Float32 as F32
+      rx = []
+      sub_node = rclpy.create_node("pwr_sub_tmp")
+      sub_node.create_subscription(F32, "/m3pro/gripper_load_amps", lambda m: rx.append(m.data), 10)
+      try:
+        self.assertTrue(node.sample_and_publish_once())
+        vp.write_text("10950\n", encoding="utf-8")
+        for _ in range(3):
+          self.assertTrue(node.sample_and_publish_once())
+          rclpy.spin_once(sub_node, timeout_sec=0.05)
+        self.assertTrue(any(v > 0.2 for v in rx))
+      finally:
+        sub_node.destroy_node()
+        node.destroy_node()
 
 
 if __name__ == "__main__":

@@ -214,18 +214,42 @@ TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) 
       sup.tick(now_ns, snap, &m, true);
     }
     ASSERT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
-    ASSERT_EQ(arm_sink->cmds.size(), 4u);
+    ASSERT_GE(arm_sink->cmds.size(), 4u);
     EXPECT_LT((arm_sink->cmds[0].joints_deg[0] - 90) * w_sign, 0);
     EXPECT_NEAR(arm_sink->cmds[1].joints_deg[4], 90, 10);
     ArmFkResult fp, fg, fl;
     ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[0])), fp));
     ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[1])), fg));
-    ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[3])), fl));
+    ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds.back())), fl));
     EXPECT_GT(fp.gripping_base.pos.z(), fg.gripping_base.pos.z());
     EXPECT_LT((fp.gripping_base.pos.head<2>() - fg.gripping_base.pos.head<2>()).norm(), 0.003);
     EXPECT_EQ(arm_sink->cmds[1].joints_deg[kGripperWireIndex], 30);
-    EXPECT_GE(arm_sink->cmds[2].joints_deg[kGripperWireIndex], static_cast<int16_t>(cal.gripper.min_close_deg));
+    EXPECT_GE(arm_sink->cmds[arm_sink->cmds.size() - 2].joints_deg[kGripperWireIndex],
+              static_cast<int16_t>(sup.active_grip_hold_deg()));
+    EXPECT_EQ(arm_sink->cmds.back().joints_deg[kGripperWireIndex],
+              arm_sink->cmds[arm_sink->cmds.size() - 2].joints_deg[kGripperWireIndex]);
     EXPECT_GT(fl.gripping_base.pos.z(), fg.gripping_base.pos.z());
+  }
+  {
+    arm_sink->cmds.clear();
+    sup.start_grasp(ColorId::kBlue, now_ns);
+    ArmConfigurationSnapshot snap_c;
+    for (int i = 0; i < 300 && sup.state() != GraspSupervisorState::kSucceeded; ++i) {
+      now_ns += kTickStepNs;
+      ASSERT_TRUE(est->snapshot(now_ns, snap_c));
+      if (sup.state() == GraspSupervisorState::kCloseGripper && snap_c.gripper.wire_deg >= 96.0) {
+        sup.on_load_current_amps(0.26, now_ns);
+      } else {
+        sup.on_load_current_amps(0.01, now_ns);
+      }
+      const auto m = make_cyl(0.20, 0.0, now_ns);
+      sup.tick(now_ns, snap_c, &m, true);
+    }
+    EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+    EXPECT_EQ(sup.grip_stop_reason(), GripCloseStopReason::kTargetEffort);
+    EXPECT_LT(sup.active_grip_hold_deg(), 106.0);
+    EXPECT_EQ(arm_sink->cmds.back().joints_deg[kGripperWireIndex],
+              static_cast<int16_t>(std::lround(sup.active_grip_hold_deg())));
   }
   sup.start_grasp(ColorId::kBlue, now_ns);
   base_sink->twists.clear();

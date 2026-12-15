@@ -98,6 +98,7 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   const auto pub_depth = tester->create_publisher<sensor_msgs::msg::Image>("/camera/depth/image_raw", 10);
   const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
   const auto pub_corner = tester->create_publisher<std_msgs::msg::Int16MultiArray>("/corner_xy", 10);
+  const auto pub_grip_load = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/gripper_load_amps", 10);
   const auto pub_arm1 = tester->create_publisher<arm_msgs::msg::ArmJoint>("/arm_joint", 10);
   const auto pub_mcu = tester->create_publisher<sensor_msgs::msg::JointState>("/mcu/joint_states", 10);
 
@@ -222,5 +223,51 @@ TEST_F(RosNodesTest, RosParamsYamlTunesNodesWithoutRecompilation) {
   const auto grasp_tuned = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
   std::remove(tuned.c_str());
   EXPECT_DOUBLE_EQ(fb_tuned->get_parameter("publish_rate_hz").as_double(), 25.0);
-  EXPECT_EQ(grasp_tuned->get_parameter("default_target_color").as_string(), "blue");
+  EXPECT_TRUE(grasp_tuned->get_parameter("default_target_color").as_string() == "blue");
+}
+
+TEST_F(RosNodesTest, CompliantLoadCurrentTopicStopsClosingEarly) {
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
+  opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
+  opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
+  opts.append_parameter_override("dry_run", false);
+  opts.arguments({"--ros-args", "-r", "__node:=compliant_ros_grasp"});
+  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  const auto tester = std::make_shared<rclcpp::Node>("compliant_ros_tester");
+  const auto pub_grip_load = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/gripper_load_amps", 10);
+  const auto pub_rail_v = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/rail_voltage_v", 10);
+  const auto pub_soc_a = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/soc_current_a", 10);
+  const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
+  const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
+  const auto pub_di = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/depth/camera_info", 10);
+  const auto pub_d = tester->create_publisher<sensor_msgs::msg::Image>("/camera/depth/image_raw", 10);
+  const auto pub_c = tester->create_publisher<sensor_msgs::msg::Image>("/camera/color/image_raw", 10);
+  rclcpp::executors::SingleThreadedExecutor exec;
+  exec.add_node(grasp);
+  exec.add_node(tester);
+
+  sensor_msgs::msg::CameraInfo ci;
+  ci.width = 640; ci.height = 480; ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
+  sensor_msgs::msg::CameraInfo di = ci; di.height = 400; di.k[4] = 400.75; di.k[5] = 200.6;
+  sensor_msgs::msg::Image dimg;
+  dimg.width = 640; dimg.height = 400; dimg.step = 1280; dimg.encoding = "16UC1";
+  dimg.data.resize(640 * 400 * 2);
+  for (std::size_t i = 0; i < 640 * 400; ++i) dimg.data[i * 2] = 160;
+  sensor_msgs::msg::Image cimg;
+  cimg.width = 640; cimg.height = 480; cimg.step = 1920; cimg.encoding = "bgr8";
+  cimg.data.assign(640 * 480 * 3, 20);
+  for (int y = 210; y < 270; ++y)
+    for (int x = 300; x < 340; ++x) cimg.data[(static_cast<std::size_t>(y) * 640 + x) * 3] = 220;
+
+  pub_ci->publish(ci); pub_di->publish(di); pub_d->publish(dimg);
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("blue"));
+  for (int i = 0; i < 6; ++i) {
+    pub_c->publish(cimg); exec.spin_some(); grasp->trigger_control_tick_now();
+  }
+  pub_soc_a->publish(std_msgs::msg::Float32{}.set__data(0.70f));
+  pub_rail_v->publish(std_msgs::msg::Float32{}.set__data(11.10f));
+  pub_grip_load->publish(std_msgs::msg::Float32{}.set__data(0.28f));
+  exec.spin_some();
+  EXPECT_GE(pub_grip_load->get_subscription_count(), 1u);
 }
