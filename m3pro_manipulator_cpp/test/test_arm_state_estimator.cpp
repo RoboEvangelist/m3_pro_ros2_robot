@@ -37,7 +37,9 @@ TEST(ArmStateEstimatorTest, InterpolationSingleServoAndHardwareReadback) {
   EXPECT_TRUE(snap.is_moving);
   EXPECT_NEAR(snap.kin_deg[0], 120.0, 0.5);
 
-  ASSERT_TRUE(est.snapshot(t0 + 2'300'000'000ULL, snap));
+  const uint64_t settled_ns =
+      t0 + static_cast<uint64_t>(2000 + cal.value.arm.settle_margin_ms + 50) * kMsToNs;
+  ASSERT_TRUE(est.snapshot(settled_ns, snap));
   EXPECT_FALSE(snap.is_moving);
   EXPECT_NEAR(snap.gripper.wire_deg, 150.0, 1e-6);
 

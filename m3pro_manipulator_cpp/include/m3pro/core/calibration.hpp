@@ -141,6 +141,10 @@ struct BaseApproachParams {
 struct DetectorParams {
   uint32_t min_area_px{600};
   uint32_t conf_area_px{3000};
+  // Below this XY major/minor ratio (or length/height ratio for tall upright objects),
+  // align wrist radially so parallel jaws grasp left-and-right rather than front-and-back.
+  double isotropic_aspect_ratio_max{1.65};
+  double upright_len_to_height_max{1.25};
   ColorBandTable color_bands{ColorBandTable::defaults()};
 };
 

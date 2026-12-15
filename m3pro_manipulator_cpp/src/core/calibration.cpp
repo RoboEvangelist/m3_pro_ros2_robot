@@ -68,7 +68,8 @@ Status CalibrationConfig::validate() const noexcept {
       base_approach.max_wz_rps <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid base velocity limits");
   }
-  if (detector.min_area_px == 0 || detector.conf_area_px < detector.min_area_px) {
+  if (detector.min_area_px == 0 || detector.conf_area_px < detector.min_area_px ||
+      detector.isotropic_aspect_ratio_max < 1.0 || detector.upright_len_to_height_max <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid detector area thresholds");
   }
   if (supervisor.required_consistent_samples == 0 || supervisor.sample_spread_tol_m <= 0.0 ||

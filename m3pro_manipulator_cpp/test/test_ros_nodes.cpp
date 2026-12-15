@@ -118,7 +118,7 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   pub_cinfo->publish(cinfo);
   pub_dinfo->publish(dinfo);
 
-  // 210 mm optical depth keeps projected block within direct arm reach [0.13, 0.29] m.
+  // 160 mm optical depth keeps projected block (with grasp_x_offset_m) inside reach <= 0.275 m.
   sensor_msgs::msg::Image dimg;
   dimg.width = 640;
   dimg.height = 400;
@@ -126,8 +126,8 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   dimg.encoding = "16UC1";
   dimg.data.resize(640 * 400 * 2);
   for (std::size_t i = 0; i < 640 * 400; ++i) {
-    dimg.data[i * 2 + 0] = 210 & 0xFF;
-    dimg.data[i * 2 + 1] = (210 >> 8) & 0xFF;
+    dimg.data[i * 2 + 0] = 160 & 0xFF;
+    dimg.data[i * 2 + 1] = (160 >> 8) & 0xFF;
   }
   pub_depth->publish(dimg);
 

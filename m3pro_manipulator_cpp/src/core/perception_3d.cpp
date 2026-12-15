@@ -180,15 +180,47 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     max_min = std::max(max_min, proj_min);
   }
 
+  const double len_pca = std::max(0.0, max_maj - min_maj);
+  const double wid_pca = std::max(0.0, max_min - min_min);
+  constexpr double kMinExtentEpsM = 1e-4;
+  const bool use_radial_left_right =
+      (len_pca <= calib.detector.isotropic_aspect_ratio_max * std::max(kMinExtentEpsM, wid_pca)) ||
+      (top_z > kMinExtentEpsM && len_pca <= calib.detector.upright_len_to_height_max * top_z);
+  double final_yaw_rad = yaw_rad;
+  double final_len_m = len_pca;
+  double final_wid_m = wid_pca;
+  if (use_radial_left_right) {
+    // Align object reference axis radially from arm1 so wrist roll j5 stays ~90 deg
+    // and parallel jaws close horizontally across the left and right sides of the cylinder.
+    const Eigen::Vector3d& arm1 = kin_->arm1_origin_base();
+    final_yaw_rad = wrap_angle_half_pi(
+        std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
+    const double cr = std::cos(final_yaw_rad), sr = std::sin(final_yaw_rad);
+    double r_min = kInitProjBound, r_max = -kInitProjBound;
+    double l_min = kInitProjBound, l_max = -kInitProjBound;
+    for (std::size_t i = 0; i < active_pts.size(); ++i) {
+      const double dx = active_pts[i].x() - mean_base.x();
+      const double dy = active_pts[i].y() - mean_base.y();
+      const double pr = dx * cr + dy * sr;
+      const double pl = -dx * sr + dy * cr;
+      r_min = std::min(r_min, pr);
+      r_max = std::max(r_max, pr);
+      l_min = std::min(l_min, pl);
+      l_max = std::max(l_max, pl);
+    }
+    final_len_m = std::max(0.0, r_max - r_min);
+    final_wid_m = std::max(0.0, l_max - l_min);
+  }
+
   out.valid = true;
   out.color = det.color;
   out.centroid_base = mean_base;
   out.centroid_cam = cam_sum / static_cast<double>(cam_count);
   out.euclidean_distance_m = out.centroid_cam.norm();
   out.horizontal_range_m = std::hypot(mean_base.x(), mean_base.y());
-  out.yaw_base_rad = yaw_rad;
-  out.length_m = std::max(0.0, max_maj - min_maj);
-  out.width_m = std::max(0.0, max_min - min_min);
+  out.yaw_base_rad = final_yaw_rad;
+  out.length_m = final_len_m;
+  out.width_m = final_wid_m;
   out.top_z_base_m = top_z;
   out.confidence = det.confidence;
   out.u_px = static_cast<int>(std::lround(det.cx));

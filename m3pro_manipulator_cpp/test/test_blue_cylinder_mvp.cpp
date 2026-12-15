@@ -164,6 +164,18 @@ TEST(BlueCylinderMvpTest, CameraMeasuresStandingBlueCylinderAccurately) {
     EXPECT_TRUE(meas.centroid_base.z() >= 0.015 && meas.centroid_base.z() <= kCylHeightM + 0.005);
     const double close_deg = kin->width_to_gripper_close_deg(meas.width_m);
     EXPECT_TRUE(close_deg >= cal.gripper.min_close_deg && close_deg <= cal.gripper.max_close_deg);
+    if (cx < 0.30) {
+      GraspIkSolver ik_check;
+      ik_check.init(kin, std::make_shared<CollisionGuard>());
+      GraspIkSolution pre_s, gr_s;
+      ASSERT_TRUE(ik_check.plan_safe_grasp(
+          cal.arm.init_kin_deg, meas.centroid_base, meas.yaw_base_rad,
+          cal.gripper.open_deg, close_deg, pre_s, gr_s));
+      EXPECT_NEAR(gr_s.kin_deg[4], 90.0, 10.0);
+      ArmFkResult fk_g;
+      ASSERT_TRUE(kin->forward_kinematics(gr_s.urdf_rad, fk_g));
+      EXPECT_LT(std::fabs(fk_g.jaw_axis_base.z()), 0.08);
+    }
   }
 }
 
@@ -183,10 +195,12 @@ TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) 
   GraspSupervisor sup;
   sup.init(kin, ik, guard, arm_sink, base_sink, tracer, metrics,
            GraspSupervisorConfig::from_supervisor_params(cal.supervisor, false));
-  const auto make_cyl = [](const double x, const double y, const uint64_t t) {
+  const auto make_cyl = [&kin](const double x, const double y, const uint64_t t) {
     const Eigen::Vector3d p(x, y, 0.03);
+    const Eigen::Vector3d& arm1 = kin->arm1_origin_base();
+    const double yaw = wrap_angle_half_pi(std::atan2(y - arm1.y(), x - arm1.x()));
     return BlockMeasurement3D{
-        true, ColorId::kBlue, p, p, p.norm(), std::hypot(x, y), 0.0,
+        true, ColorId::kBlue, p, p, p.norm(), std::hypot(x, y), yaw,
         2.0 * kCylRadiusM, 2.0 * kCylRadiusM, 0.04, 0.95, 320, 240, 120, t};
   };
   for (const auto& [yc, w_sign] : std::array<std::pair<double, int>, 2>{{{+0.05, +1}, {-0.05, -1}}}) {
@@ -202,6 +216,7 @@ TEST(BlueCylinderMvpTest, SupervisorMovesCorrectDirectionAndGraspsBlueCylinder) 
     ASSERT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
     ASSERT_EQ(arm_sink->cmds.size(), 4u);
     EXPECT_LT((arm_sink->cmds[0].joints_deg[0] - 90) * w_sign, 0);
+    EXPECT_NEAR(arm_sink->cmds[1].joints_deg[4], 90, 10);
     ArmFkResult fp, fg, fl;
     ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[0])), fp));
     ASSERT_TRUE(kin->forward_kinematics(kin_deg_to_urdf_rad(wire_to_kin_deg(arm_sink->cmds[1])), fg));

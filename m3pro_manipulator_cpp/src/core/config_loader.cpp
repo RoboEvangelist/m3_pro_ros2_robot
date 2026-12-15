@@ -219,6 +219,8 @@ Result<CalibrationConfig> load_and_validate_calibration(
     if (const YAML::Node det = root["detector"]) {
       read_opt(det, "min_area_px", cfg.detector.min_area_px);
       read_opt(det, "conf_area_px", cfg.detector.conf_area_px);
+      read_opt(det, "isotropic_aspect_ratio_max", cfg.detector.isotropic_aspect_ratio_max);
+      read_opt(det, "upright_len_to_height_max", cfg.detector.upright_len_to_height_max);
       if (const YAML::Node cb = det["color_bands"]) {
         for (const auto& [name, cid] : std::array<std::pair<const char*, ColorId>, kNumConfiguredColors>{{
                  {"green", ColorId::kGreen}, {"yellow", ColorId::kYellow}, {"red", ColorId::kRed},

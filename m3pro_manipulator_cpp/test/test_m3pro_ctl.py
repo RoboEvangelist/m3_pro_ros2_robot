@@ -173,6 +173,8 @@ class TestM3ProCtl(unittest.TestCase):
     self.assertLessEqual(grp["close_deg"], grp["max_close_deg"])
     self.assertGreaterEqual(manip["safety"]["trajectory_interp_steps"], 5)
     self.assertGreaterEqual(manip["supervisor"]["required_consistent_samples"], 1)
+    self.assertGreaterEqual(manip["detector"]["isotropic_aspect_ratio_max"], 1.0)
+    self.assertGreater(manip["detector"]["upright_len_to_height_max"], 0.0)
     for cname in ("green", "yellow", "red", "blue", "orange"):
       bands = manip["detector"]["color_bands"][cname]
       self.assertGreaterEqual(len(bands), 1)

@@ -32,19 +32,19 @@ arm:
   max_slew_deg_per_sec: 90.0
   servo_mid_pulses: [2000, 2000, 2000, 2000, 1486, 3100]
   move_time_ms: 1800
-  gripper_time_ms: 1200
-  settle_margin_ms: 250
+  gripper_time_ms: 1500
+  settle_margin_ms: 400
 
 gripper:
   open_deg: 30.0
-  close_deg: 142.0
+  close_deg: 144.0
   min_deg: 30.0
   max_deg: 180.0
-  min_close_deg: 132.0
+  min_close_deg: 142.0
   max_close_deg: 155.0
   max_aperture_m: 0.068
   min_graspable_width_m: 0.005
-  squeeze_margin_m: 0.006
+  squeeze_margin_m: 0.012
   urdf_rlink1_open_rad: 0.0
   urdf_rlink1_close_rad: -0.95
   verify_enabled: false
@@ -55,16 +55,16 @@ gripper:
 workspace:
   # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
   min_reach_r_m: 0.13
-  max_reach_r_m: 0.29
-  sweet_spot_x_m: 0.235
+  max_reach_r_m: 0.275
+  sweet_spot_x_m: 0.225
   sweet_spot_y_tol_m: 0.035
   min_grasp_z_m: 0.012
   max_grasp_z_m: 0.28
   min_link_z_m: 0.045
   pregrasp_z_offset_m: 0.075
-  grasp_x_offset_m: 0.010
-  grasp_y_offset_m: 0.000
-  grasp_z_offset_m: 0.005
+  grasp_x_offset_m: 0.020
+  grasp_y_offset_m: 0.008
+  grasp_z_offset_m: -0.008
 
 base_approach:
   kp_x: 0.65
@@ -75,7 +75,7 @@ base_approach:
   max_wz_rps: 0.35
   max_accel_linear_mps2: 0.25
   max_accel_angular_rps2: 0.80
-  x_tol_m: 0.025
+  x_tol_m: 0.020
   y_tol_m: 0.030
   yaw_tol_rad: 0.12
   target_lost_timeout_ms: 1500
@@ -84,6 +84,8 @@ base_approach:
 detector:
   min_area_px: 600
   conf_area_px: 3000
+  isotropic_aspect_ratio_max: 1.65
+  upright_len_to_height_max: 1.25
   color_bands:
     green:
       - [40, 50, 40, 100, 255, 255]
