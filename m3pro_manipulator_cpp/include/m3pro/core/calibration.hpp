@@ -11,33 +11,38 @@
 
 namespace m3pro::core {
 
+inline constexpr std::size_t kCartesianAxes = 3;
+// Red hue wraps across 0/179 in OpenCV HSV, requiring up to two disjoint bands per color.
+inline constexpr std::size_t kMaxColorSubBands = 2;
+
 struct ColorBandTable {
-  std::array<FixedVec<HsvBand, 2>, static_cast<std::size_t>(ColorId::kCount)> bands{};
+  std::array<FixedVec<HsvBand, kMaxColorSubBands>, static_cast<std::size_t>(ColorId::kCount)>
+      bands{};
 
   static constexpr ColorBandTable defaults() noexcept {
     ColorBandTable table;
     table.bands[static_cast<std::size_t>(ColorId::kGreen)].try_push(
-        HsvBand{40, 50, 40, 100, 255, 255});
+        HsvBand{40, 50, 40, 100, kUint8Max, kUint8Max});
     table.bands[static_cast<std::size_t>(ColorId::kYellow)].try_push(
-        HsvBand{20, 80, 80, 34, 255, 255});
+        HsvBand{20, 80, 80, 34, kUint8Max, kUint8Max});
     table.bands[static_cast<std::size_t>(ColorId::kRed)].try_push(
-        HsvBand{0, 90, 60, 10, 255, 255});
+        HsvBand{0, 90, 60, 10, kUint8Max, kUint8Max});
     table.bands[static_cast<std::size_t>(ColorId::kRed)].try_push(
-        HsvBand{170, 90, 60, 179, 255, 255});
+        HsvBand{170, 90, 60, kOpenCvHueMax, kUint8Max, kUint8Max});
     table.bands[static_cast<std::size_t>(ColorId::kBlue)].try_push(
-        HsvBand{100, 90, 40, 130, 255, 255});
+        HsvBand{100, 90, 40, 130, kUint8Max, kUint8Max});
     table.bands[static_cast<std::size_t>(ColorId::kOrange)].try_push(
-        HsvBand{10, 100, 90, 20, 255, 255});
+        HsvBand{10, 100, 90, 20, kUint8Max, kUint8Max});
     return table;
   }
 };
 
 struct Aabb3D {
-  std::array<double, 3> min_pt{};
-  std::array<double, 3> max_pt{};
+  std::array<double, kCartesianAxes> min_pt{};
+  std::array<double, kCartesianAxes> max_pt{};
 
   constexpr bool valid() const noexcept {
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < kCartesianAxes; ++i) {
       if (!(min_pt[i] < max_pt[i])) {
         return false;
       }
@@ -46,6 +51,7 @@ struct Aabb3D {
   }
 };
 
+// Keepout AABBs and floor heights derived from M3Pro.urdf so arm links/camera avoid self-hits.
 struct SafetyEnvelopeParams {
   Aabb3D rear_screen_guard{{-0.175, -0.105, 0.175}, {-0.062, 0.105, 0.380}};
   Aabb3D chassis_lower_wheels_guard{{-0.155, -0.130, 0.000}, {0.118, 0.130, 0.088}};
@@ -70,27 +76,29 @@ struct SafetyEnvelopeParams {
 };
 
 struct ArmCalibrationParams {
-  JointArray5 init_kin_deg{90.0, 130.0, 0.0, 5.0, 90.0};
+  JointArray5 init_kin_deg{kDefaultInitKinDeg};
   JointArray5 lift_kin_deg{90.0, 135.0, 15.0, 20.0, 90.0};
-  JointArray5 kin_min_deg{0.0, 0.0, 0.0, 0.0, 0.0};
-  JointArray5 kin_max_deg{180.0, 180.0, 180.0, 180.0, 180.0};
+  JointArray5 kin_min_deg{};
+  JointArray5 kin_max_deg{kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg};
   double max_slew_deg_per_sec{90.0};
-  std::array<int16_t, 6> servo_mid_pulses{2000, 2000, 2000, 2000, 1486, 3100};
+  // Hardware servo center PWM pulses from calibrated offset_value.yaml (read-only ref).
+  std::array<int16_t, kNumWireServos> servo_mid_pulses{2000, 2000, 2000, 2000, 1486, 3100};
   int16_t move_time_ms{1800};
-  int16_t gripper_time_ms{1200};
+  int16_t gripper_time_ms{kDefaultGripperMoveTimeMs};
   int64_t settle_margin_ms{250};
 };
 
 struct GripperCalibrationParams {
-  double open_deg{30.0};
+  double open_deg{kDefaultGripperOpenWireDeg};
   double close_deg{142.0};
-  double min_deg{30.0};
-  double max_deg{180.0};
+  double min_deg{kDefaultGripperOpenWireDeg};
+  double max_deg{kHalfTurnDeg};
   double min_close_deg{132.0};
   double max_close_deg{155.0};
-  double max_aperture_m{0.068};
+  double max_aperture_m{kDefaultGripperMaxApertureM};
   double urdf_rlink1_open_rad{0.0};
   double urdf_rlink1_close_rad{-0.95};
+  // DaBai DCW2 minimum stereo baseline range is ~0.06-0.20 m; depth in jaws may drop out.
   bool verify_enabled{false};
   double verify_min_depth_m{0.07};
   double verify_max_depth_m{0.20};
@@ -132,9 +140,12 @@ struct DetectorParams {
 };
 
 struct CalibrationConfig {
+  // Hand-eye cartesian residual offset in arm base_link from offset_value.yaml calibration.
   Eigen::Vector3d cartesian_offset_base{0.0015198645076754946, 0.012559921068597654,
                                         -0.007798918843360335};
+  // Extrinsic transform from end-effector frame to wrist camera optical frame.
   SE3Pose end_to_cam_optical{};
+  // DaBai DCW2 RGB-to-depth baseline offset when depth is not aligned to color.
   Eigen::Vector3d color_to_depth_translation_m{0.0121417, 0.0000073, 0.0016732};
   double min_depth_m{0.08};
   double max_depth_m{2.50};

@@ -8,6 +8,11 @@
 
 namespace m3pro::core {
 
+// OpenCV stores hue in half-degrees [0, 179] to fit in uint8_t.
+inline constexpr uint8_t kOpenCvHueMax = 179;
+inline constexpr uint8_t kUint8Max = 255;
+inline constexpr double kMinValidFocalPx = 1.0;
+
 struct CameraIntrinsics {
   double fx{0.0};
   double fy{0.0};
@@ -18,7 +23,8 @@ struct CameraIntrinsics {
 
   bool valid() const noexcept {
     return width > 0 && height > 0 && std::isfinite(fx) && std::isfinite(fy) &&
-           std::isfinite(cx) && std::isfinite(cy) && fx > 1.0 && fy > 1.0;
+           std::isfinite(cx) && std::isfinite(cy) &&
+           fx > kMinValidFocalPx && fy > kMinValidFocalPx;
   }
 };
 
@@ -99,12 +105,12 @@ struct HsvBand {
   uint8_t h_lo{0};
   uint8_t s_lo{0};
   uint8_t v_lo{0};
-  uint8_t h_hi{179};
-  uint8_t s_hi{255};
-  uint8_t v_hi{255};
+  uint8_t h_hi{kOpenCvHueMax};
+  uint8_t s_hi{kUint8Max};
+  uint8_t v_hi{kUint8Max};
 
   constexpr bool valid() const noexcept {
-    return h_lo <= h_hi && s_lo <= s_hi && v_lo <= v_hi && h_hi <= 179;
+    return h_lo <= h_hi && s_lo <= s_hi && v_lo <= v_hi && h_hi <= kOpenCvHueMax;
   }
 };
 

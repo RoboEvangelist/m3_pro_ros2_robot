@@ -6,6 +6,7 @@ namespace m3pro::core {
 
 CalibrationConfig CalibrationConfig::defaults() noexcept {
   CalibrationConfig cfg;
+  // Optical frame convention (+Z forward, +X right, +Y down) relative to M3Pro.urdf wrist link.
   cfg.end_to_cam_optical.rot << 0.0, 0.0, 1.0,
                                -1.0, 0.0, 0.0,
                                 0.0, -1.0, 0.0;
@@ -14,11 +15,14 @@ CalibrationConfig CalibrationConfig::defaults() noexcept {
 }
 
 Status CalibrationConfig::validate() const noexcept {
-  if (!cartesian_offset_base.allFinite() || cartesian_offset_base.norm() > 0.20) {
+  constexpr double kMaxCartesianOffsetNormM = 0.20;
+  constexpr double kHandEyeSo3Tol = 1e-4;
+  if (!cartesian_offset_base.allFinite() ||
+      cartesian_offset_base.norm() > kMaxCartesianOffsetNormM) {
     return Status::error(
         StatusCode::kValidationFailed, "Invalid or excessive cartesian_offset_base");
   }
-  if (!end_to_cam_optical.is_valid(1e-4)) {
+  if (!end_to_cam_optical.is_valid(kHandEyeSo3Tol)) {
     return Status::error(
         StatusCode::kValidationFailed, "end_to_cam_optical rotation is non-SO3");
   }

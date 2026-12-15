@@ -40,16 +40,19 @@ bool parse_double_seq(const YAML::Node& node, double* dst, const std::size_t n) 
   return true;
 }
 
+constexpr std::size_t kHsvBandElements = 6;
+constexpr std::size_t kNumConfiguredColors = 5;
+
 bool parse_mat3(const YAML::Node& node, Eigen::Matrix3d& out) {
-  if (!node || !node.IsSequence() || node.size() != 3) {
+  if (!node || !node.IsSequence() || node.size() != kCartesianAxes) {
     return false;
   }
   Eigen::Vector3d row_v;
-  for (int r = 0; r < 3; ++r) {
-    if (!parse_double_seq(node[r], row_v.data(), 3)) {
+  for (std::size_t r = 0; r < kCartesianAxes; ++r) {
+    if (!parse_double_seq(node[r], row_v.data(), kCartesianAxes)) {
       return false;
     }
-    out.row(r) = row_v.transpose();
+    out.row(static_cast<Eigen::Index>(r)) = row_v.transpose();
   }
   return out.allFinite();
 }
@@ -60,19 +63,21 @@ bool parse_color_bands_for(
     return true;
   }
   const YAML::Node seq = parent[key];
-  if (!seq.IsSequence() || seq.size() == 0 || seq.size() > 2) {
+  // Red spans across OpenCV's 0/179 hue wrap boundary and may specify up to 2 sub-bands.
+  if (!seq.IsSequence() || seq.empty() || seq.size() > kMaxColorSubBands) {
     return false;
   }
   auto& dst = table.bands[static_cast<std::size_t>(cid)];
   dst.clear();
   for (std::size_t i = 0; i < seq.size(); ++i) {
     const YAML::Node b = seq[i];
-    if (!b.IsSequence() || b.size() != 6) {
+    // Each HSV band tuple encodes [h_lo, s_lo, v_lo, h_hi, s_hi, v_hi].
+    if (!b.IsSequence() || b.size() != kHsvBandElements) {
       return false;
     }
-    std::array<uint8_t, 6> h{};
-    for (int k = 0; k < 6; ++k) {
-      h[static_cast<std::size_t>(k)] = static_cast<uint8_t>(b[k].as<int>());
+    std::array<uint8_t, kHsvBandElements> h{};
+    for (std::size_t k = 0; k < kHsvBandElements; ++k) {
+      h[k] = static_cast<uint8_t>(b[k].as<int>());
     }
     const HsvBand band{h[0], h[1], h[2], h[3], h[4], h[5]};
     if (!band.valid()) {
@@ -84,10 +89,14 @@ bool parse_color_bands_for(
 }
 
 bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
-  if ((arm["init_kin_deg"] && !parse_double_seq(arm["init_kin_deg"], out.init_kin_deg.data(), 5)) ||
-      (arm["lift_kin_deg"] && !parse_double_seq(arm["lift_kin_deg"], out.lift_kin_deg.data(), 5)) ||
-      (arm["kin_min_deg"] && !parse_double_seq(arm["kin_min_deg"], out.kin_min_deg.data(), 5)) ||
-      (arm["kin_max_deg"] && !parse_double_seq(arm["kin_max_deg"], out.kin_max_deg.data(), 5))) {
+  if ((arm["init_kin_deg"] &&
+       !parse_double_seq(arm["init_kin_deg"], out.init_kin_deg.data(), kNumArmJoints)) ||
+      (arm["lift_kin_deg"] &&
+       !parse_double_seq(arm["lift_kin_deg"], out.lift_kin_deg.data(), kNumArmJoints)) ||
+      (arm["kin_min_deg"] &&
+       !parse_double_seq(arm["kin_min_deg"], out.kin_min_deg.data(), kNumArmJoints)) ||
+      (arm["kin_max_deg"] &&
+       !parse_double_seq(arm["kin_max_deg"], out.kin_max_deg.data(), kNumArmJoints))) {
     return false;
   }
   read_opt(arm, "max_slew_deg_per_sec", out.max_slew_deg_per_sec);
@@ -158,12 +167,15 @@ Result<CalibrationConfig> load_and_validate_calibration(
     const YAML::Node root = YAML::LoadFile(config_yaml_path);
     if (const YAML::Node he = root["hand_eye"];
         he && ((he["rotation"] && !parse_mat3(he["rotation"], cfg.end_to_cam_optical.rot)) ||
-               (he["translation_m"] && !parse_double_seq(he["translation_m"], cfg.end_to_cam_optical.pos.data(), 3)))) {
+               (he["translation_m"] &&
+                !parse_double_seq(he["translation_m"], cfg.end_to_cam_optical.pos.data(),
+                                  kCartesianAxes)))) {
       return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid hand_eye");
     }
     if (const YAML::Node cam = root["camera"]) {
       if (cam["color_to_depth_translation_m"] &&
-          !parse_double_seq(cam["color_to_depth_translation_m"], cfg.color_to_depth_translation_m.data(), 3)) {
+          !parse_double_seq(cam["color_to_depth_translation_m"],
+                            cfg.color_to_depth_translation_m.data(), kCartesianAxes)) {
         return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid color_to_depth_translation_m");
       }
       read_doubles(cam, {{"min_depth_m", &cfg.min_depth_m}, {"max_depth_m", &cfg.max_depth_m},
@@ -177,7 +189,7 @@ Result<CalibrationConfig> load_and_validate_calibration(
       read_opt(det, "min_area_px", cfg.detector.min_area_px);
       read_opt(det, "conf_area_px", cfg.detector.conf_area_px);
       if (const YAML::Node cb = det["color_bands"]) {
-        for (const auto& [name, cid] : std::array<std::pair<const char*, ColorId>, 5>{{
+        for (const auto& [name, cid] : std::array<std::pair<const char*, ColorId>, kNumConfiguredColors>{{
                  {"green", ColorId::kGreen}, {"yellow", ColorId::kYellow}, {"red", ColorId::kRed},
                  {"blue", ColorId::kBlue}, {"orange", ColorId::kOrange}}}) {
           if (!parse_color_bands_for(cb, name, cid, cfg.detector.color_bands))
