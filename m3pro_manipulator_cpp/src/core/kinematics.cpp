@@ -10,9 +10,10 @@ namespace {
 
 SE3Pose kdl_to_se3(const KDL::Frame& f) noexcept {
   SE3Pose out;
-  for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) {
-      out.rot(r, c) = f.M(r, c);
+  for (std::size_t r = 0; r < kCartesianAxes; ++r) {
+    for (std::size_t c = 0; c < kCartesianAxes; ++c) {
+      out.rot(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) =
+          f.M(static_cast<int>(r), static_cast<int>(c));
     }
   }
   out.pos = Eigen::Vector3d(f.p.x(), f.p.y(), f.p.z());
@@ -20,6 +21,7 @@ SE3Pose kdl_to_se3(const KDL::Frame& f) noexcept {
 }
 
 SegmentTransform kdl_seg_to_transform(const KDL::Segment& seg) noexcept {
+  constexpr double kAxisNormEps = 1e-12;
   SegmentTransform st;
   const KDL::Joint& j = seg.getJoint();
   st.is_revolute = (j.getType() != KDL::Joint::None);
@@ -27,7 +29,7 @@ SegmentTransform kdl_seg_to_transform(const KDL::Segment& seg) noexcept {
   const KDL::Vector a = j.JointAxis();
   st.joint_origin = Eigen::Vector3d(o.x(), o.y(), o.z());
   st.joint_axis = Eigen::Vector3d(a.x(), a.y(), a.z());
-  if (const double n = st.joint_axis.norm(); n > 1e-12) {
+  if (const double n = st.joint_axis.norm(); n > kAxisNormEps) {
     st.joint_axis /= n;
   }
   st.frame_to_tip = kdl_to_se3(seg.getFrameToTip());
@@ -62,8 +64,8 @@ Status M3ProKinematics::init_from_urdf(const std::string& urdf_path, const Calib
       st.joint_origin = pending_fixed.transform_point(st.joint_origin);
       st.joint_axis = pending_fixed.rot * st.joint_axis;
       st.frame_to_tip = pending_fixed.compose(st.frame_to_tip);
-      st.lower_rad = (calib.arm.kin_min_deg[rev_idx] - 90.0) * kDegToRad;
-      st.upper_rad = (calib.arm.kin_max_deg[rev_idx] - 90.0) * kDegToRad;
+      st.lower_rad = (calib.arm.kin_min_deg[rev_idx] - kUrdfZeroOffsetDeg) * kDegToRad;
+      st.upper_rad = (calib.arm.kin_max_deg[rev_idx] - kUrdfZeroOffsetDeg) * kDegToRad;
       arm_segments_[rev_idx++] = st;
       pending_fixed = SE3Pose::identity();
     } else if (rev_idx == kNumArmJoints) {
@@ -93,9 +95,13 @@ Status M3ProKinematics::init_from_urdf(const std::string& urdf_path, const Calib
     p_arm5_llink1_ = kdl_to_se3(chain_l.getSegment(0).getFrameToTip()).pos;
   }
 
+  constexpr std::size_t kArm4Idx = 3;
+  constexpr std::size_t kArm5Idx = 4;
   calib_ = calib;
-  t_arm4_cam_optical_ =
-      eval_segment(arm_segments_[4], 0.0).compose(t_arm5_gripping_).compose(calib_.end_to_cam_optical);
+  // DaBai DCW2 mounts rigidly to arm4 (before wrist roll arm5); compose through nominal arm5=0.
+  t_arm4_cam_optical_ = eval_segment(arm_segments_[kArm5Idx], 0.0)
+                            .compose(t_arm5_gripping_)
+                            .compose(calib_.end_to_cam_optical);
   initialized_ = true;
 
   ArmFkResult zero_fk;
@@ -104,8 +110,8 @@ Status M3ProKinematics::init_from_urdf(const std::string& urdf_path, const Calib
   shoulder_r_offset_ = zero_fk.link_poses_base[1].pos.x() - arm1_origin_base_.x();
   shoulder_z_ = zero_fk.link_poses_base[1].pos.z();
   l2_ = (zero_fk.link_poses_base[2].pos - zero_fk.link_poses_base[1].pos).norm();
-  l3_ = (zero_fk.link_poses_base[3].pos - zero_fk.link_poses_base[2].pos).norm();
-  l4_tcp_ = (zero_fk.gripping_base.pos - zero_fk.link_poses_base[3].pos).norm();
+  l3_ = (zero_fk.link_poses_base[kArm4Idx].pos - zero_fk.link_poses_base[2].pos).norm();
+  l4_tcp_ = (zero_fk.gripping_base.pos - zero_fk.link_poses_base[kArm4Idx].pos).norm();
   return Status::success();
 }
 
@@ -122,8 +128,9 @@ SE3Pose M3ProKinematics::eval_segment(const SegmentTransform& seg, const double 
 
 GripperFeedback M3ProKinematics::gripper_deg_to_feedback(
     const double wire_deg, const bool is_moving, const bool object_in_jaws) const noexcept {
+  constexpr double kMinGripperSpanDeg = 1.0;
   const double clamped = std::clamp(wire_deg, calib_.gripper.min_deg, calib_.gripper.max_deg);
-  const double span = std::max(1.0, calib_.gripper.max_deg - calib_.gripper.min_deg);
+  const double span = std::max(kMinGripperSpanDeg, calib_.gripper.max_deg - calib_.gripper.min_deg);
   const double frac = (clamped - calib_.gripper.min_deg) / span;
   const double urdf_rad =
       calib_.gripper.urdf_rlink1_open_rad +
@@ -134,10 +141,14 @@ GripperFeedback M3ProKinematics::gripper_deg_to_feedback(
 }
 
 double M3ProKinematics::width_to_gripper_close_deg(const double width_m) const noexcept {
-  if (!std::isfinite(width_m) || width_m <= 0.005 || width_m >= calib_.gripper.max_aperture_m) {
+  constexpr double kMinGraspableWidthM = 0.005;
+  // Target slightly narrower than measured block width to ensure firm jaw compliance grip.
+  constexpr double kGripperSqueezeMarginM = 0.006;
+  if (!std::isfinite(width_m) || width_m <= kMinGraspableWidthM ||
+      width_m >= calib_.gripper.max_aperture_m) {
     return calib_.gripper.close_deg;
   }
-  const double target_gap = std::max(0.0, width_m - 0.006);
+  const double target_gap = std::max(0.0, width_m - kGripperSqueezeMarginM);
   const double frac = 1.0 - std::clamp(target_gap / calib_.gripper.max_aperture_m, 0.0, 1.0);
   const double deg =
       calib_.gripper.min_deg + frac * (calib_.gripper.max_deg - calib_.gripper.min_deg);
@@ -147,17 +158,23 @@ double M3ProKinematics::width_to_gripper_close_deg(const double width_m) const n
 void M3ProKinematics::fill_all_urdf_joint_positions(
     const JointArray5& urdf_rad, const double rlink1_rad,
     std::array<double, kNumUrdfJoints>& out) noexcept {
+  constexpr std::size_t kRlink1JointIdx = 5;
+  constexpr std::size_t kFirstMimicJointIdx = 6;
+  constexpr std::size_t kFirstStaticDummyJointIdx = 11;
   std::copy(urdf_rad.begin(), urdf_rad.end(), out.begin());
-  out[5] = rlink1_rad;
-  for (std::size_t i = 0; i < 5; ++i) {
-    out[6 + i] = rlink1_rad * kGripperMimicMult[i];
+  out[kRlink1JointIdx] = rlink1_rad;
+  for (std::size_t i = 0; i < kNumGripperMimicJoints; ++i) {
+    out[kFirstMimicJointIdx + i] = rlink1_rad * kGripperMimicMult[i];
   }
   // Static-limit dummy joints in M3Pro.urdf (Camera + 4 wheels) fixed at 0.0 rad.
-  std::fill(out.begin() + 11, out.end(), 0.0);
+  std::fill(out.begin() + static_cast<std::ptrdiff_t>(kFirstStaticDummyJointIdx), out.end(), 0.0);
 }
 
 bool M3ProKinematics::forward_kinematics(
     const JointArray5& urdf_rad, ArmFkResult& out) const noexcept {
+  constexpr std::size_t kArm4Idx = 3;
+  constexpr std::size_t kArm5Idx = 4;
+  constexpr double kJawAxisNormEps = 1e-9;
   if (!initialized_) {
     return false;
   }
@@ -169,16 +186,16 @@ bool M3ProKinematics::forward_kinematics(
     acc = acc.compose(eval_segment(arm_segments_[i], urdf_rad[i]));
     out.link_poses_base[i] = acc;
   }
-  out.gripping_base = out.link_poses_base[4].compose(t_arm5_gripping_);
-  out.dcw2_link_base = out.link_poses_base[3].compose(t_arm4_dcw2_);
-  out.cam_optical_base = out.link_poses_base[3].compose(t_arm4_cam_optical_);
-  out.rlink1_base = out.link_poses_base[4].transform_point(p_arm5_rlink1_);
-  out.llink1_base = out.link_poses_base[4].transform_point(p_arm5_llink1_);
+  out.gripping_base = out.link_poses_base[kArm5Idx].compose(t_arm5_gripping_);
+  out.dcw2_link_base = out.link_poses_base[kArm4Idx].compose(t_arm4_dcw2_);
+  out.cam_optical_base = out.link_poses_base[kArm4Idx].compose(t_arm4_cam_optical_);
+  out.rlink1_base = out.link_poses_base[kArm5Idx].transform_point(p_arm5_rlink1_);
+  out.llink1_base = out.link_poses_base[kArm5Idx].transform_point(p_arm5_llink1_);
   out.jaw_center_base = 0.5 * (out.rlink1_base + out.llink1_base);
   const Eigen::Vector3d axis = out.llink1_base - out.rlink1_base;
   const double axis_n = axis.norm();
-  out.jaw_axis_base =
-      (axis_n > 1e-9) ? Eigen::Vector3d(axis / axis_n) : Eigen::Vector3d(Eigen::Vector3d::UnitY());
+  out.jaw_axis_base = (axis_n > kJawAxisNormEps) ? Eigen::Vector3d(axis / axis_n)
+                                                 : Eigen::Vector3d(Eigen::Vector3d::UnitY());
   return true;
 }
 

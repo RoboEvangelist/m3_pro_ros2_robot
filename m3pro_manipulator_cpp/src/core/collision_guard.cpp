@@ -32,19 +32,26 @@ CollisionReport CollisionGuard::check_posture(
     const M3ProKinematics& kin,
     const JointArray5& kin_deg,
     const double gripper_deg) const noexcept {
+  constexpr double kJointLimitEpsDeg = 1e-4;
+  constexpr std::size_t kNumGuardSpheres = 8;
+  constexpr std::size_t kNumKeepoutBoxes = 6;
+  constexpr double kGripperBodyBaseRadiusM = 0.024;
+  constexpr double kGripperBodyApertureScale = 0.12;
+  constexpr double kGripperTcpBaseRadiusM = 0.015;
+  constexpr double kGripperTcpApertureScale = 0.10;
   CollisionReport report;
   if (!kin.initialized()) {
     return CollisionReport{false, CollisionZone::kJointLimit, 0.0};
   }
   const CalibrationConfig& cal = kin.calibration();
   for (std::size_t i = 0; i < kNumArmJoints; ++i) {
-    if (!std::isfinite(kin_deg[i]) || kin_deg[i] < cal.arm.kin_min_deg[i] - 1e-4 ||
-        kin_deg[i] > cal.arm.kin_max_deg[i] + 1e-4) {
+    if (!std::isfinite(kin_deg[i]) || kin_deg[i] < cal.arm.kin_min_deg[i] - kJointLimitEpsDeg ||
+        kin_deg[i] > cal.arm.kin_max_deg[i] + kJointLimitEpsDeg) {
       return CollisionReport{false, CollisionZone::kJointLimit, 0.0};
     }
   }
-  if (!std::isfinite(gripper_deg) || gripper_deg < cal.gripper.min_deg - 1e-4 ||
-      gripper_deg > cal.gripper.max_deg + 1e-4) {
+  if (!std::isfinite(gripper_deg) || gripper_deg < cal.gripper.min_deg - kJointLimitEpsDeg ||
+      gripper_deg > cal.gripper.max_deg + kJointLimitEpsDeg) {
     return CollisionReport{false, CollisionZone::kJointLimit, 0.0};
   }
 
@@ -56,7 +63,9 @@ CollisionReport CollisionGuard::check_posture(
   const double ap = gfb.aperture_m;
   const SafetyEnvelopeParams& s = cal.safety;
 
-  const std::array<GuardSphere, 8> spheres{{
+  // Approximate arm, camera, and jaw links with bounding spheres; open jaws widen radii.
+  // Elbow link3 origin sits directly above the upper-deck mount plate, so it is exempt there.
+  const std::array<GuardSphere, kNumGuardSpheres> spheres{{
       {fk.link_poses_base[2].pos, s.link_sphere_radius_m, s.floor_link_min_z_m, true},
       {0.5 * (fk.link_poses_base[2].pos + fk.link_poses_base[3].pos), s.link_sphere_radius_m,
        s.floor_link_min_z_m, false},
@@ -65,12 +74,14 @@ CollisionReport CollisionGuard::check_posture(
        s.floor_link_min_z_m, false},
       {fk.dcw2_link_base.pos, s.dcw2_sphere_radius_m, s.floor_dcw2_min_z_m, false},
       {fk.link_poses_base[4].pos, s.wrist5_sphere_radius_m, s.floor_wrist5_min_z_m, false},
-      {0.5 * (fk.link_poses_base[4].pos + fk.gripping_base.pos), 0.024 + 0.12 * ap,
+      {0.5 * (fk.link_poses_base[4].pos + fk.gripping_base.pos),
+       kGripperBodyBaseRadiusM + kGripperBodyApertureScale * ap,
        s.floor_gripper_body_min_z_m, false},
-      {fk.gripping_base.pos, 0.015 + 0.10 * ap, s.floor_gripper_tcp_min_z_m, false},
+      {fk.gripping_base.pos, kGripperTcpBaseRadiusM + kGripperTcpApertureScale * ap,
+       s.floor_gripper_tcp_min_z_m, false},
   }};
 
-  const std::array<BoxEntry, 6> boxes{{
+  const std::array<BoxEntry, kNumKeepoutBoxes> boxes{{
       {CollisionZone::kRearScreen, &s.rear_screen_guard},
       {CollisionZone::kChassisLowerWheels, &s.chassis_lower_wheels_guard},
       {CollisionZone::kChassisMidCamera, &s.chassis_mid_camera_guard},
@@ -111,8 +122,9 @@ CollisionReport CollisionGuard::check_trajectory(
   if (!kin.initialized()) {
     return CollisionReport{false, CollisionZone::kJointLimit, 0.0};
   }
+  constexpr double kInitialMaxClearanceM = 10.0;
   const int steps = std::max(1, kin.calibration().safety.trajectory_interp_steps);
-  double min_clr = 10.0;
+  double min_clr = kInitialMaxClearanceM;
   for (int i = 0; i <= steps; ++i) {
     const double alpha = static_cast<double>(i) / static_cast<double>(steps);
     JointArray5 q_interp{};

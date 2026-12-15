@@ -33,6 +33,8 @@ struct ArmFkResult {
 
 class M3ProKinematics {
  public:
+  static constexpr std::size_t kNumGripperMimicJoints = 5;
+  // Matches M3Pro.urdf joint names verbatim (note upstream "arm4_Joiint" double-i typo).
   static constexpr std::array<std::string_view, kNumUrdfJoints> kUrdfNonFixedJointNames{
       "arm1_Joint",  "arm2_Joint",  "arm3_Joint",  "arm4_Joiint", "arm5_Joint",
       "rlink1_Joint", "rlink2_Joint", "llink1_Joint", "llink2_Joint", "rlink3_Joint",
@@ -40,7 +42,9 @@ class M3ProKinematics {
       "rwheel2_Joint",
   };
 
-  static constexpr std::array<double, 5> kGripperMimicMult{1.0, 1.0, -1.0, -1.0, 1.0};
+  // URDF mimic multipliers mapping rlink1_Joint to rlink2, llink1, llink2, rlink3, llink3.
+  static constexpr std::array<double, kNumGripperMimicJoints> kGripperMimicMult{
+      1.0, 1.0, -1.0, -1.0, 1.0};
 
   M3ProKinematics() = default;
 
@@ -87,6 +91,7 @@ class M3ProKinematics {
   SE3Pose t_arm5_gripping_{};
   SE3Pose t_arm4_dcw2_{};
   SE3Pose t_arm4_cam_optical_{};
+  // Fallback M3Pro.urdf link geometry overwritten during startup by init_from_urdf().
   Eigen::Vector3d p_arm5_rlink1_{Eigen::Vector3d(-0.0047503, -0.012625, 0.029275)};
   Eigen::Vector3d p_arm5_llink1_{Eigen::Vector3d(-0.0044997, 0.012375, 0.029275)};
 
