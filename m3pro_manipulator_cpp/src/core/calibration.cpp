@@ -1,0 +1,72 @@
+#include "m3pro/core/calibration.hpp"
+
+#include <cmath>
+
+namespace m3pro::core {
+
+CalibrationConfig CalibrationConfig::defaults() noexcept {
+  CalibrationConfig cfg;
+  cfg.end_to_cam_optical.rot << 0.0, 0.0, 1.0,
+                               -1.0, 0.0, 0.0,
+                                0.0, -1.0, 0.0;
+  cfg.end_to_cam_optical.pos = Eigen::Vector3d(-0.100, 0.000, 0.0482);
+  return cfg;
+}
+
+Status CalibrationConfig::validate() const noexcept {
+  if (!cartesian_offset_base.allFinite() || cartesian_offset_base.norm() > 0.20) {
+    return Status::error(
+        StatusCode::kValidationFailed, "Invalid or excessive cartesian_offset_base");
+  }
+  if (!end_to_cam_optical.is_valid(1e-4)) {
+    return Status::error(
+        StatusCode::kValidationFailed, "end_to_cam_optical rotation is non-SO3");
+  }
+  if (!color_to_depth_translation_m.allFinite()) {
+    return Status::error(
+        StatusCode::kValidationFailed, "Non-finite color_to_depth_translation_m");
+  }
+  if (!std::isfinite(min_depth_m) || !std::isfinite(max_depth_m) || min_depth_m <= 0.0 ||
+      min_depth_m >= max_depth_m) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid camera depth range");
+  }
+  for (std::size_t i = 0; i < kNumArmJoints; ++i) {
+    if (!std::isfinite(arm.kin_min_deg[i]) || !std::isfinite(arm.kin_max_deg[i]) ||
+        arm.kin_min_deg[i] >= arm.kin_max_deg[i]) {
+      return Status::error(StatusCode::kValidationFailed, "Invalid arm joint limits");
+    }
+    if (arm.init_kin_deg[i] < arm.kin_min_deg[i] || arm.init_kin_deg[i] > arm.kin_max_deg[i] ||
+        arm.lift_kin_deg[i] < arm.kin_min_deg[i] || arm.lift_kin_deg[i] > arm.kin_max_deg[i]) {
+      return Status::error(
+          StatusCode::kValidationFailed, "Configured posture outside joint limits");
+    }
+  }
+  if (arm.max_slew_deg_per_sec <= 0.0 || arm.move_time_ms <= 0 || arm.gripper_time_ms <= 0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid arm timing or slew rate");
+  }
+  if (gripper.min_deg >= gripper.max_deg || gripper.open_deg < gripper.min_deg ||
+      gripper.close_deg > gripper.max_deg || gripper.max_aperture_m <= 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid gripper limits or aperture");
+  }
+  if (workspace.min_reach_r_m <= 0.0 || workspace.min_reach_r_m >= workspace.max_reach_r_m ||
+      workspace.min_grasp_z_m >= workspace.max_grasp_z_m ||
+      workspace.min_grasp_z_m < 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid workspace bounds");
+  }
+  if (!safety.rear_screen_guard.valid() || !safety.chassis_lower_wheels_guard.valid() ||
+      !safety.chassis_mid_camera_guard.valid() || !safety.chassis_upper_deck_guard.valid() ||
+      !safety.front_right_lidar_guard.valid() || !safety.rear_left_lidar_guard.valid() ||
+      safety.trajectory_interp_steps <= 0 || safety.floor_gripper_tcp_min_z_m <= 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid safety envelope parameters");
+  }
+  if (base_approach.max_vx_mps <= 0.0 || base_approach.max_vy_mps <= 0.0 ||
+      base_approach.max_wz_rps <= 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid base velocity limits");
+  }
+  if (detector.min_area_px == 0 || detector.conf_area_px < detector.min_area_px) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid detector area thresholds");
+  }
+  return Status::success();
+}
+
+}  // namespace m3pro::core
