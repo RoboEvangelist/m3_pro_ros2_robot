@@ -253,21 +253,26 @@ TEST(BlueCylinderMvpTest, YamlParametersTuneGraspWithoutRecompilation) {
   std::ifstream src(cfg_path("manipulator_config.yaml"));
   std::ostringstream ss; ss << src.rdbuf();
   std::string y = ss.str();
-  for (const auto& [f, t] : std::array<std::pair<const char*, const char*>, 4>{{
-           {"grasp_x_offset_m: 0.000", "grasp_x_offset_m: 0.015"},
-           {"squeeze_margin_m: 0.006", "squeeze_margin_m: 0.012"},
-           {"floor_gripper_tcp_min_z_m: 0.012", "floor_gripper_tcp_min_z_m: 0.016"},
-           {"required_consistent_samples: 3", "required_consistent_samples: 2"}}}) {
-    const std::size_t pos = y.find(f);
+  const auto replace_yaml_scalar = [](std::string& doc, const std::string& key, const std::string& val) {
+    const std::string prefix = key + ":";
+    const std::size_t pos = doc.find(prefix);
     ASSERT_NE(pos, std::string::npos);
-    y.replace(pos, std::string(f).size(), t);
-  }
+    const std::size_t eol = doc.find('\n', pos);
+    doc.replace(pos, ((eol == std::string::npos) ? doc.size() : eol) - pos, prefix + " " + val);
+  };
+  const double exp_x_off = cal_b.workspace.grasp_x_offset_m + 0.015;
+  const double exp_sq = cal_b.gripper.squeeze_margin_m + 0.006;
+  const auto fmt = [](const double v) { std::ostringstream o; o << v; return o.str(); };
+  replace_yaml_scalar(y, "grasp_x_offset_m", fmt(exp_x_off));
+  replace_yaml_scalar(y, "squeeze_margin_m", fmt(exp_sq));
+  replace_yaml_scalar(y, "floor_gripper_tcp_min_z_m", "0.016");
+  replace_yaml_scalar(y, "required_consistent_samples", "2");
   { std::ofstream dst(tuned); dst << y; }
   const auto cal = load_and_validate_calibration(cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), tuned);
   std::remove(tuned.c_str());
   ASSERT_TRUE(cal.ok) << cal.detail.c_str();
-  EXPECT_DOUBLE_EQ(cal.value.workspace.grasp_x_offset_m, 0.015);
-  EXPECT_DOUBLE_EQ(cal.value.gripper.squeeze_margin_m, 0.012);
+  EXPECT_NEAR(cal.value.workspace.grasp_x_offset_m, exp_x_off, 1e-9);
+  EXPECT_NEAR(cal.value.gripper.squeeze_margin_m, exp_sq, 1e-9);
   EXPECT_DOUBLE_EQ(cal.value.safety.floor_gripper_tcp_min_z_m, 0.016);
   EXPECT_EQ(cal.value.supervisor.required_consistent_samples, 2u);
   const auto kin_t = std::make_shared<M3ProKinematics>();

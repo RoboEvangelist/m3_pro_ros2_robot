@@ -1,7 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include "m3pro/core/config_loader.hpp"
@@ -27,13 +31,14 @@ class MockDetector final : public m3pro::core::IBlockDetector2D {
   }
 };
 
-struct RosTestEnv {
-  RosTestEnv() {
+class RosNodesTest : public ::testing::Test {
+ protected:
+  static void SetUpTestSuite() {
     setenv("ROS_DOMAIN_ID", "98", 1);
     int argc = 0;
     rclcpp::init(argc, nullptr);
   }
-  ~RosTestEnv() {
+  static void TearDownTestSuite() {
     if (rclcpp::ok()) {
       rclcpp::shutdown();
     }
@@ -42,25 +47,32 @@ struct RosTestEnv {
 
 }  // namespace
 
-TEST(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
-  const RosTestEnv env;
-
+TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   rclcpp::NodeOptions bad_opts;
   bad_opts.append_parameter_override("urdf_path", "/nonexistent/M3Pro.urdf");
   EXPECT_THROW((void)m3pro::ros::ArmFeedbackNode(bad_opts), std::runtime_error);
   EXPECT_THROW((void)m3pro::ros::BlockGraspNode(bad_opts), std::runtime_error);
 
-  rclcpp::NodeOptions opts;
-  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
-  opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
-  opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
-  opts.append_parameter_override("dry_run", false);
+  rclcpp::NodeOptions base_opts;
+  base_opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
+  base_opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
+  base_opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
+  base_opts.append_parameter_override("dry_run", false);
+
+  rclcpp::NodeOptions opts(base_opts);
+  opts.arguments({"--ros-args", "--params-file", cfg_path("ros_params.yaml")});
+  rclcpp::NodeOptions mock_opts(base_opts);
+  mock_opts.arguments({"--ros-args", "-r", "__node:=mock_grasp_node"});
 
   const auto fb_node = std::make_shared<m3pro::ros::ArmFeedbackNode>(opts);
   const auto grasp_node = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  EXPECT_DOUBLE_EQ(fb_node->get_parameter("publish_rate_hz").as_double(), 50.0);
+  EXPECT_EQ(fb_node->get_parameter("arm6_topic").as_string(), "/arm6_joints");
+  EXPECT_EQ(grasp_node->get_parameter("control_tick_ms").as_int(), 50);
+  EXPECT_EQ(grasp_node->get_parameter("measurement_stale_ms").as_int(), 500);
+  EXPECT_EQ(grasp_node->get_parameter("cmd_vel_topic").as_string(), "/cmd_vel");
   const auto mock_grasp_node = std::make_shared<m3pro::ros::BlockGraspNode>(
-      rclcpp::NodeOptions(opts).arguments({"--ros-args", "-r", "__node:=mock_grasp_node"}),
-      std::make_unique<MockDetector>());
+      mock_opts, std::make_unique<MockDetector>());
   const auto tester = std::make_shared<rclcpp::Node>("test_harness_node");
 
   sensor_msgs::msg::JointState last_js;
@@ -184,4 +196,31 @@ TEST(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
       kin, guard, est, metrics, tester->get_logger());
   sink.send_arm6_wire(m3pro::core::kin_to_wire({90.0, 165.0, 90.0, 90.0, 90.0}, 30.0, 500));
   EXPECT_EQ(metrics->safety_rejections.load(), 1u);
+}
+
+TEST_F(RosNodesTest, RosParamsYamlTunesNodesWithoutRecompilation) {
+  std::ifstream src(cfg_path("ros_params.yaml"));
+  ASSERT_TRUE(src.is_open());
+  std::ostringstream ss;
+  ss << src.rdbuf();
+  std::string y = ss.str();
+  for (const auto& [f, t] : std::array<std::pair<const char*, const char*>, 2>{{
+           {"publish_rate_hz: 50.0", "publish_rate_hz: 25.0"},
+           {"default_target_color: \"any\"", "default_target_color: \"blue\""}}}) {
+    const std::size_t pos = y.find(f);
+    ASSERT_NE(pos, std::string::npos);
+    y.replace(pos, std::string(f).size(), t);
+  }
+  const std::string tuned = "/tmp/m3pro_ros_params_tuned.yaml";
+  { std::ofstream dst(tuned); dst << y; }
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
+  opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
+  opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
+  opts.arguments({"--ros-args", "--params-file", tuned});
+  const auto fb_tuned = std::make_shared<m3pro::ros::ArmFeedbackNode>(opts);
+  const auto grasp_tuned = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  std::remove(tuned.c_str());
+  EXPECT_DOUBLE_EQ(fb_tuned->get_parameter("publish_rate_hz").as_double(), 25.0);
+  EXPECT_EQ(grasp_tuned->get_parameter("default_target_color").as_string(), "blue");
 }
