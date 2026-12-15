@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>arm_msgs</name>
+  <version>0.1.0</version>
+  <description>
+    Wire-compatible ROS 2 message definitions matching Yahboom ROSMASTER M3 Pro
+    micro-ROS arm topics (/arm6_joints and /arm_joint).
+  </description>
+  <maintainer email="RoboEvangelist@users.noreply.github.com">RoboEvangelist</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
