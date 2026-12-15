@@ -32,6 +32,7 @@ add_library(m3pro_core STATIC
   src/core/collision_guard.cpp
   src/core/ik_solver.cpp
   src/core/grasp_planner.cpp
+  src/core/compliant_gripper.cpp
   src/core/arm_state_estimator.cpp
   src/core/hsv_detector.cpp
   src/core/perception_3d.cpp
