@@ -1,0 +1,195 @@
+#include "m3pro/core/config_loader.hpp"
+
+#include <yaml-cpp/yaml.h>
+
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <initializer_list>
+#include <utility>
+
+namespace m3pro::core {
+
+namespace {
+
+bool file_exists(const std::string& path) { return std::ifstream(path).good(); }
+
+template <typename T>
+void read_opt(const YAML::Node& node, const char* key, T& dst) {
+  if (const YAML::Node child = node[key]) {
+    dst = child.as<T>();
+  }
+}
+
+void read_doubles(const YAML::Node& node, std::initializer_list<std::pair<const char*, double*>> fields) {
+  for (const auto& [k, ptr] : fields) {
+    read_opt(node, k, *ptr);
+  }
+}
+
+bool parse_double_seq(const YAML::Node& node, double* dst, const std::size_t n) {
+  if (!node || !node.IsSequence() || node.size() != n) {
+    return false;
+  }
+  for (std::size_t i = 0; i < n; ++i) {
+    dst[i] = node[i].as<double>();
+    if (!std::isfinite(dst[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool parse_mat3(const YAML::Node& node, Eigen::Matrix3d& out) {
+  if (!node || !node.IsSequence() || node.size() != 3) {
+    return false;
+  }
+  Eigen::Vector3d row_v;
+  for (int r = 0; r < 3; ++r) {
+    if (!parse_double_seq(node[r], row_v.data(), 3)) {
+      return false;
+    }
+    out.row(r) = row_v.transpose();
+  }
+  return out.allFinite();
+}
+
+bool parse_color_bands_for(
+    const YAML::Node& parent, const char* key, const ColorId cid, ColorBandTable& table) {
+  if (!parent[key]) {
+    return true;
+  }
+  const YAML::Node seq = parent[key];
+  if (!seq.IsSequence() || seq.size() == 0 || seq.size() > 2) {
+    return false;
+  }
+  auto& dst = table.bands[static_cast<std::size_t>(cid)];
+  dst.clear();
+  for (std::size_t i = 0; i < seq.size(); ++i) {
+    const YAML::Node b = seq[i];
+    if (!b.IsSequence() || b.size() != 6) {
+      return false;
+    }
+    std::array<uint8_t, 6> h{};
+    for (int k = 0; k < 6; ++k) {
+      h[static_cast<std::size_t>(k)] = static_cast<uint8_t>(b[k].as<int>());
+    }
+    const HsvBand band{h[0], h[1], h[2], h[3], h[4], h[5]};
+    if (!band.valid()) {
+      return false;
+    }
+    dst.try_push(band);
+  }
+  return true;
+}
+
+bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
+  if ((arm["init_kin_deg"] && !parse_double_seq(arm["init_kin_deg"], out.init_kin_deg.data(), 5)) ||
+      (arm["lift_kin_deg"] && !parse_double_seq(arm["lift_kin_deg"], out.lift_kin_deg.data(), 5)) ||
+      (arm["kin_min_deg"] && !parse_double_seq(arm["kin_min_deg"], out.kin_min_deg.data(), 5)) ||
+      (arm["kin_max_deg"] && !parse_double_seq(arm["kin_max_deg"], out.kin_max_deg.data(), 5))) {
+    return false;
+  }
+  read_opt(arm, "max_slew_deg_per_sec", out.max_slew_deg_per_sec);
+  if (const YAML::Node mids = arm["servo_mid_pulses"]) {
+    if (!mids.IsSequence() || mids.size() != kNumWireServos) return false;
+    for (std::size_t i = 0; i < kNumWireServos; ++i) {
+      out.servo_mid_pulses[i] = static_cast<int16_t>(mids[i].as<int>());
+    }
+  }
+  read_opt(arm, "move_time_ms", out.move_time_ms);
+  read_opt(arm, "gripper_time_ms", out.gripper_time_ms);
+  read_opt(arm, "settle_margin_ms", out.settle_margin_ms);
+  return true;
+}
+
+void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) {
+  if (const YAML::Node grp = root["gripper"]) {
+    read_opt(grp, "verify_enabled", cfg.gripper.verify_enabled);
+    read_doubles(grp, {
+        {"open_deg", &cfg.gripper.open_deg}, {"close_deg", &cfg.gripper.close_deg}, {"min_deg", &cfg.gripper.min_deg},
+        {"max_deg", &cfg.gripper.max_deg}, {"min_close_deg", &cfg.gripper.min_close_deg},
+        {"max_close_deg", &cfg.gripper.max_close_deg}, {"max_aperture_m", &cfg.gripper.max_aperture_m},
+        {"urdf_rlink1_open_rad", &cfg.gripper.urdf_rlink1_open_rad}, {"urdf_rlink1_close_rad", &cfg.gripper.urdf_rlink1_close_rad},
+        {"verify_min_depth_m", &cfg.gripper.verify_min_depth_m}, {"verify_max_depth_m", &cfg.gripper.verify_max_depth_m},
+        {"verify_min_valid_ratio", &cfg.gripper.verify_min_valid_ratio}});
+  }
+  if (const YAML::Node ws = root["workspace"]) {
+    read_doubles(ws, {
+        {"min_reach_r_m", &cfg.workspace.min_reach_r_m}, {"max_reach_r_m", &cfg.workspace.max_reach_r_m},
+        {"sweet_spot_x_m", &cfg.workspace.sweet_spot_x_m}, {"sweet_spot_y_tol_m", &cfg.workspace.sweet_spot_y_tol_m},
+        {"min_grasp_z_m", &cfg.workspace.min_grasp_z_m}, {"max_grasp_z_m", &cfg.workspace.max_grasp_z_m},
+        {"min_link_z_m", &cfg.workspace.min_link_z_m}, {"pregrasp_z_offset_m", &cfg.workspace.pregrasp_z_offset_m},
+        {"grasp_z_offset_m", &cfg.workspace.grasp_z_offset_m}});
+  }
+  if (const YAML::Node ba = root["base_approach"]) {
+    read_doubles(ba, {
+        {"kp_x", &cfg.base_approach.kp_x}, {"kp_y", &cfg.base_approach.kp_y}, {"kp_yaw", &cfg.base_approach.kp_yaw},
+        {"max_vx_mps", &cfg.base_approach.max_vx_mps}, {"max_vy_mps", &cfg.base_approach.max_vy_mps},
+        {"max_wz_rps", &cfg.base_approach.max_wz_rps}, {"max_accel_linear_mps2", &cfg.base_approach.max_accel_linear_mps2},
+        {"max_accel_angular_rps2", &cfg.base_approach.max_accel_angular_rps2}, {"x_tol_m", &cfg.base_approach.x_tol_m},
+        {"y_tol_m", &cfg.base_approach.y_tol_m}, {"yaw_tol_rad", &cfg.base_approach.yaw_tol_rad}});
+    read_opt(ba, "target_lost_timeout_ms", cfg.base_approach.target_lost_timeout_ms);
+    read_opt(ba, "approach_timeout_ms", cfg.base_approach.approach_timeout_ms);
+  }
+}
+
+}  // namespace
+
+Result<CalibrationConfig> load_and_validate_calibration(
+    const std::string& urdf_path, const std::string& offset_yaml_path,
+    const std::string& config_yaml_path) {
+  if (urdf_path.empty() || !file_exists(urdf_path) || offset_yaml_path.empty() ||
+      !file_exists(offset_yaml_path) || config_yaml_path.empty() || !file_exists(config_yaml_path)) {
+    return Result<CalibrationConfig>::error(StatusCode::kFileNotFound, "Required calibration file missing");
+  }
+  CalibrationConfig cfg = CalibrationConfig::defaults();
+  try {
+    const YAML::Node off = YAML::LoadFile(offset_yaml_path);
+    if (!off["x_offset"] || !off["y_offset"] || !off["z_offset"]) {
+      return Result<CalibrationConfig>::error(StatusCode::kParseError, "Missing x/y/z_offset");
+    }
+    cfg.cartesian_offset_base = {off["x_offset"].as<double>(), off["y_offset"].as<double>(), off["z_offset"].as<double>()};
+  } catch (const std::exception&) {
+    return Result<CalibrationConfig>::error(StatusCode::kParseError, "Bad offset_value.yaml");
+  }
+
+  try {
+    const YAML::Node root = YAML::LoadFile(config_yaml_path);
+    if (const YAML::Node he = root["hand_eye"];
+        he && ((he["rotation"] && !parse_mat3(he["rotation"], cfg.end_to_cam_optical.rot)) ||
+               (he["translation_m"] && !parse_double_seq(he["translation_m"], cfg.end_to_cam_optical.pos.data(), 3)))) {
+      return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid hand_eye");
+    }
+    if (const YAML::Node cam = root["camera"]) {
+      if (cam["color_to_depth_translation_m"] &&
+          !parse_double_seq(cam["color_to_depth_translation_m"], cfg.color_to_depth_translation_m.data(), 3)) {
+        return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid color_to_depth_translation_m");
+      }
+      read_doubles(cam, {{"min_depth_m", &cfg.min_depth_m}, {"max_depth_m", &cfg.max_depth_m},
+                         {"floor_z_m", &cfg.floor_z_m}, {"floor_margin_m", &cfg.floor_margin_m}});
+    }
+    if (const YAML::Node arm = root["arm"]; arm && !load_arm_section(arm, cfg.arm)) {
+      return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid arm section");
+    }
+    load_gripper_and_workspace(root, cfg);
+    if (const YAML::Node det = root["detector"]) {
+      read_opt(det, "min_area_px", cfg.detector.min_area_px);
+      read_opt(det, "conf_area_px", cfg.detector.conf_area_px);
+      if (const YAML::Node cb = det["color_bands"]) {
+        for (const auto& [name, cid] : std::array<std::pair<const char*, ColorId>, 5>{{
+                 {"green", ColorId::kGreen}, {"yellow", ColorId::kYellow}, {"red", ColorId::kRed},
+                 {"blue", ColorId::kBlue}, {"orange", ColorId::kOrange}}}) {
+          if (!parse_color_bands_for(cb, name, cid, cfg.detector.color_bands))
+            return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid color_bands");
+        }
+      }
+    }
+  } catch (const std::exception&) {
+    return Result<CalibrationConfig>::error(StatusCode::kParseError, "Bad manipulator YAML");
+  }
+  const Status v = cfg.validate();
+  return v.ok ? Result<CalibrationConfig>::success(cfg) : Result<CalibrationConfig>::error(v.code, v.detail.view());
+}
+
+}  // namespace m3pro::core
