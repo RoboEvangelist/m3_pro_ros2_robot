@@ -112,6 +112,8 @@ if(BUILD_TESTING)
   m3pro_add_gtest(test_arm_state_estimator test/test_arm_state_estimator.cpp)
   m3pro_add_gtest(test_grasp_controller test/test_grasp_controller.cpp)
   m3pro_add_gtest(test_zero_alloc_hotpath test/test_zero_alloc_hotpath.cpp)
+  m3pro_add_gtest(test_blue_cylinder_mvp test/test_blue_cylinder_mvp.cpp)
+  target_link_libraries(test_blue_cylinder_mvp kdl_parser::kdl_parser orocos-kdl)
 
   ament_add_gtest(test_ros_nodes test/test_ros_nodes.cpp)
   target_link_libraries(test_ros_nodes m3pro_ros_nodes)
