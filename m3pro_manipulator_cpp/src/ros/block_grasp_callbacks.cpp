@@ -106,16 +106,18 @@ void BlockGraspNode::on_control_tick() {
     }
     estimator_->set_object_detected_in_jaws(jaws_occupied);
   }
+  constexpr std::size_t kStatusJsonBufLen = 256;
   const auto prev_state = supervisor_->state();
   const m3pro::core::BlockMeasurement3D* const meas_ptr =
-      (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < 500'000'000ULL) ? &latest_meas_
-                                                                               : nullptr;
+      (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < measurement_stale_ns_)
+          ? &latest_meas_
+          : nullptr;
   supervisor_->tick(t_now, arm_snap_, meas_ptr, jaws_occupied);
 
   if (supervisor_->state() != prev_state) {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());
     const auto err_name = m3pro::core::status_code_name(supervisor_->last_error());
-    char buf[256];
+    char buf[kStatusJsonBufLen];
     std::snprintf(
         buf, sizeof(buf),
         "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"dry_run\":%s,"

@@ -25,8 +25,28 @@ BlockGraspNode::BlockGraspNode(
       decl_str("offset_yaml_path", pkg_share + "/config/offset_value.yaml");
   const std::string cfg_path =
       decl_str("config_yaml_path", pkg_share + "/config/manipulator_config.yaml");
+  constexpr int64_t kDefaultControlTickMs = 50;
+  constexpr int64_t kMinControlTickMs = 10;
+  constexpr int64_t kDefaultDiagPeriodMs = 1000;
+  constexpr int64_t kMinDiagPeriodMs = 100;
+  constexpr int64_t kDefaultMeasStaleMs = 500;
+  constexpr int64_t kMinMeasStaleMs = 50;
+  constexpr int64_t kDefaultQosDepth = 10;
+  constexpr int64_t kDefaultDiagQosDepth = 5;
+
   const bool dry_run = declare_parameter<bool>("dry_run", true);
   const std::string def_color = decl_str("default_target_color", "any");
+  const auto control_tick_ms = std::max<int64_t>(
+      kMinControlTickMs, declare_parameter<int64_t>("control_tick_ms", kDefaultControlTickMs));
+  const auto diag_period_ms = std::max<int64_t>(
+      kMinDiagPeriodMs, declare_parameter<int64_t>("diagnostics_period_ms", kDefaultDiagPeriodMs));
+  const auto meas_stale_ms = std::max<int64_t>(
+      kMinMeasStaleMs, declare_parameter<int64_t>("measurement_stale_ms", kDefaultMeasStaleMs));
+  measurement_stale_ns_ = static_cast<uint64_t>(meas_stale_ms) * m3pro::core::kMsToNs;
+  const auto qos_depth = static_cast<std::size_t>(
+      std::max<int64_t>(1, declare_parameter<int64_t>("qos_depth", kDefaultQosDepth)));
+  const auto diag_qos_depth = static_cast<std::size_t>(
+      std::max<int64_t>(1, declare_parameter<int64_t>("diag_qos_depth", kDefaultDiagQosDepth)));
 
   const auto cal_res =
       m3pro::core::load_and_validate_calibration(urdf_path, offset_path, cfg_path);
@@ -46,7 +66,7 @@ BlockGraspNode::BlockGraspNode(
   ik_solver_->init(kin_, guard_);
   estimator_ = std::make_shared<m3pro::core::ArmStateEstimator>();
   estimator_->init(kin_, steady_now_ns());
-  tracer_ = std::make_shared<m3pro::core::RingBufferTracer<1024>>();
+  tracer_ = std::make_shared<m3pro::core::RingBufferTracer<m3pro::core::kDefaultTraceCapacity>>();
   metrics_ = std::make_shared<m3pro::core::PipelineMetrics>();
 
   if (!detector_) {
@@ -59,18 +79,18 @@ BlockGraspNode::BlockGraspNode(
   block_pose_msg_.header.frame_id = "base_link";
   const std::string arm6_topic = decl_str("arm6_topic", "/arm6_joints");
   const std::string arm1_topic = decl_str("arm1_topic", "/arm_joint");
-  arm6_pub_ = create_publisher<arm_msgs::msg::ArmJoints>(arm6_topic, 10);
+  arm6_pub_ = create_publisher<arm_msgs::msg::ArmJoints>(arm6_topic, qos_depth);
   cmd_vel_pub_ =
-      create_publisher<geometry_msgs::msg::Twist>(decl_str("cmd_vel_topic", "/cmd_vel"), 10);
-  block_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/block_pose", 10);
-  block_dist_pub_ = create_publisher<std_msgs::msg::Float64>("/m3pro/block_distance_m", 10);
-  status_pub_ = create_publisher<std_msgs::msg::String>("/m3pro/grasp_status", 10);
-  diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
+      create_publisher<geometry_msgs::msg::Twist>(decl_str("cmd_vel_topic", "/cmd_vel"), qos_depth);
+  block_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/block_pose", qos_depth);
+  block_dist_pub_ = create_publisher<std_msgs::msg::Float64>("/m3pro/block_distance_m", qos_depth);
+  status_pub_ = create_publisher<std_msgs::msg::String>("/m3pro/grasp_status", qos_depth);
+  diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", diag_qos_depth);
 
   cmd_sink_ = std::make_shared<RosCommandSink>(
       arm6_pub_, cmd_vel_pub_, kin_, guard_, estimator_, metrics_, get_logger());
-  m3pro::core::GraspSupervisorConfig sup_cfg;
-  sup_cfg.dry_run = dry_run;
+  const auto sup_cfg =
+      m3pro::core::GraspSupervisorConfig::from_supervisor_params(cal_res.value.supervisor, dry_run);
   supervisor_->init(kin_, ik_solver_, guard_, cmd_sink_, cmd_sink_, tracer_, metrics_, sup_cfg);
   active_color_ = m3pro::core::color_id_from_text(def_color);
 
@@ -88,19 +108,20 @@ BlockGraspNode::BlockGraspNode(
       decl_str("color_image_topic", "/camera/color/image_raw"), sensor_qos,
       [this](const sensor_msgs::msg::Image::SharedPtr msg) { on_color_image(*msg); });
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
-      arm6_topic, 10, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
+      arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
   arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
-      arm1_topic, 10, [this](const arm_msgs::msg::ArmJoint::SharedPtr msg) { on_arm1(*msg); });
+      arm1_topic, qos_depth, [this](const arm_msgs::msg::ArmJoint::SharedPtr msg) { on_arm1(*msg); });
   prompt_sub_ = create_subscription<std_msgs::msg::String>(
-      decl_str("prompt_topic", "/grasp_prompt"), 10,
+      decl_str("prompt_topic", "/grasp_prompt"), qos_depth,
       [this](const std_msgs::msg::String::SharedPtr msg) { on_prompt(*msg); });
   corner_sub_ = create_subscription<std_msgs::msg::Int16MultiArray>(
-      decl_str("corner_xy_topic", "/corner_xy"), 10,
+      decl_str("corner_xy_topic", "/corner_xy"), qos_depth,
       [this](const std_msgs::msg::Int16MultiArray::SharedPtr msg) { on_corner_xy(*msg); });
 
-  control_timer_ =
-      create_wall_timer(std::chrono::milliseconds(50), [this]() { on_control_tick(); });
-  diag_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() { publish_diagnostics(); });
+  control_timer_ = create_wall_timer(
+      std::chrono::milliseconds(control_tick_ms), [this]() { on_control_tick(); });
+  diag_timer_ = create_wall_timer(
+      std::chrono::milliseconds(diag_period_ms), [this]() { publish_diagnostics(); });
 
   const auto cname = m3pro::core::color_id_name(active_color_);
   RCLCPP_INFO(
@@ -108,14 +129,20 @@ BlockGraspNode::BlockGraspNode(
       sup_cfg.dry_run ? "true" : "false", static_cast<int>(cname.size()), cname.data());
 }
 
+// Row-major 3x3 CameraInfo intrinsic matrix K indices [fx, 0, cx, 0, fy, cy, 0, 0, 1].
+constexpr std::size_t kCamInfoFxIdx = 0;
+constexpr std::size_t kCamInfoCxIdx = 2;
+constexpr std::size_t kCamInfoFyIdx = 4;
+constexpr std::size_t kCamInfoCyIdx = 5;
+
 void BlockGraspNode::on_color_info(const sensor_msgs::msg::CameraInfo& msg) {
-  color_intr_ = {msg.k[0], msg.k[4], msg.k[2], msg.k[5],
-                 static_cast<int>(msg.width), static_cast<int>(msg.height)};
+  color_intr_ = {msg.k[kCamInfoFxIdx], msg.k[kCamInfoFyIdx], msg.k[kCamInfoCxIdx],
+                 msg.k[kCamInfoCyIdx], static_cast<int>(msg.width), static_cast<int>(msg.height)};
 }
 
 void BlockGraspNode::on_depth_info(const sensor_msgs::msg::CameraInfo& msg) {
-  depth_intr_ = {msg.k[0], msg.k[4], msg.k[2], msg.k[5],
-                 static_cast<int>(msg.width), static_cast<int>(msg.height)};
+  depth_intr_ = {msg.k[kCamInfoFxIdx], msg.k[kCamInfoFyIdx], msg.k[kCamInfoCxIdx],
+                 msg.k[kCamInfoCyIdx], static_cast<int>(msg.width), static_cast<int>(msg.height)};
 }
 
 void BlockGraspNode::on_arm6(const arm_msgs::msg::ArmJoints& msg) {
@@ -143,7 +170,8 @@ void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
 }
 
 void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
-  if (msg.data.size() < 4) {
+  constexpr std::size_t kCornerArrayMinLen = 4;
+  if (msg.data.size() < kCornerArrayMinLen) {
     return;
   }
   external_bbox_ = m3pro::core::Detection2D{};

@@ -24,6 +24,21 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, Float64MultiArray, String
 
+DEFAULT_QOS_DEPTH = 10
+MIN_JOINTS_LEN = 6
+NUM_ARM_JOINTS = 5
+URDF_ZERO_OFFSET_DEG = 90.0
+MIN_GRIPPER_FIELDS = 6
+PERCENT_SCALE = 100.0
+MM_PER_M = 1000.0
+BOOL_FLAG_THRESHOLD = 0.5
+DEFAULT_STATUS_TIMEOUT_SEC = 2.5
+WATCH_SPIN_TIMEOUT_SEC = 0.2
+WATCH_REFRESH_PERIOD_SEC = 0.25
+ONESHOT_SPIN_TIMEOUT_SEC = 0.05
+PUB_MATCH_TIMEOUT_SEC = 1.0
+POST_PUB_SPIN_SEC = 0.1
+
 
 def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, float, float]:
   sinr = 2.0 * (qw * qx + qy * qz)
@@ -47,13 +62,14 @@ class M3ProCliNode(Node):
     self.block_dist: Optional[float] = None
     self.grasp_status: Optional[str] = None
 
-    self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
-    self.create_subscription(PoseStamped, "/m3pro/ee_pose", self._on_ee, 10)
-    self.create_subscription(Float64MultiArray, "/m3pro/gripper_state", self._on_grip, 10)
-    self.create_subscription(PoseStamped, "/m3pro/block_pose", self._on_block_pose, 10)
-    self.create_subscription(Float64, "/m3pro/block_distance_m", self._on_block_dist, 10)
-    self.create_subscription(String, "/m3pro/grasp_status", self._on_status, 10)
-    self.prompt_pub = self.create_publisher(String, "/grasp_prompt", 10)
+    self.create_subscription(JointState, "/joint_states", self._on_joints, DEFAULT_QOS_DEPTH)
+    self.create_subscription(PoseStamped, "/m3pro/ee_pose", self._on_ee, DEFAULT_QOS_DEPTH)
+    self.create_subscription(
+        Float64MultiArray, "/m3pro/gripper_state", self._on_grip, DEFAULT_QOS_DEPTH)
+    self.create_subscription(PoseStamped, "/m3pro/block_pose", self._on_block_pose, DEFAULT_QOS_DEPTH)
+    self.create_subscription(Float64, "/m3pro/block_distance_m", self._on_block_dist, DEFAULT_QOS_DEPTH)
+    self.create_subscription(String, "/m3pro/grasp_status", self._on_status, DEFAULT_QOS_DEPTH)
+    self.prompt_pub = self.create_publisher(String, "/grasp_prompt", DEFAULT_QOS_DEPTH)
 
   def _on_joints(self, msg: JointState) -> None:
     self.joints = msg
@@ -75,18 +91,21 @@ class M3ProCliNode(Node):
 
   def render_status(self) -> str:
     lines = ["=== M3 Pro Manipulator Feedback ==="]
-    if self.joints is not None and len(self.joints.position) >= 6:
-      kin_deg = [round(math.degrees(p) + 90.0, 1) for p in self.joints.position[:5]]
+    if self.joints is not None and len(self.joints.position) >= MIN_JOINTS_LEN:
+      kin_deg = [
+          round(math.degrees(p) + URDF_ZERO_OFFSET_DEG, 1)
+          for p in self.joints.position[:NUM_ARM_JOINTS]
+      ]
       lines.append(f"Arm joints (kin deg) : j1..j5 = {kin_deg}")
     else:
       lines.append("Arm joints (kin deg) : <no /joint_states received>")
 
-    if self.gripper is not None and len(self.gripper.data) >= 6:
+    if self.gripper is not None and len(self.gripper.data) >= MIN_GRIPPER_FIELDS:
       d = self.gripper.data
       lines.append(
           f"Gripper              : wire={d[0]:.1f} deg, rlink1={d[1]:.3f} rad, "
-          f"closure={d[2] * 100.0:.0f}%, aperture={d[3] * 1000.0:.1f} mm, "
-          f"moving={bool(d[4] > 0.5)}, in_jaws={bool(d[5] > 0.5)}"
+          f"closure={d[2] * PERCENT_SCALE:.0f}%, aperture={d[3] * MM_PER_M:.1f} mm, "
+          f"moving={bool(d[4] > BOOL_FLAG_THRESHOLD)}, in_jaws={bool(d[5] > BOOL_FLAG_THRESHOLD)}"
       )
     else:
       lines.append("Gripper              : <no /m3pro/gripper_state received>")
@@ -125,7 +144,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
   st_p = sub.add_parser("status", help="Inspect live arm, gripper, EE pose, and block distance.")
   st_p.add_argument("--watch", action="store_true", help="Refresh status continuously.")
-  st_p.add_argument("--timeout", type=float, default=2.5, help="Wait timeout (seconds).")
+  st_p.add_argument(
+      "--timeout", type=float, default=DEFAULT_STATUS_TIMEOUT_SEC, help="Wait timeout (seconds).")
 
   gr_p = sub.add_parser("grab", help="Publish a grasp prompt on /grasp_prompt.")
   gr_p.add_argument("query", nargs="+", help="Target description, e.g. 'green block' or 'any'.")
@@ -140,23 +160,23 @@ def main(argv: Optional[list[str]] = None) -> int:
       deadline = time.monotonic() + args.timeout
       if args.watch:
         while rclpy.ok():
-          rclpy.spin_once(node, timeout_sec=0.2)
+          rclpy.spin_once(node, timeout_sec=WATCH_SPIN_TIMEOUT_SEC)
           print("\033[2J\033[H" + node.render_status(), flush=True)
-          time.sleep(0.25)
+          time.sleep(WATCH_REFRESH_PERIOD_SEC)
       else:
         while rclpy.ok() and time.monotonic() < deadline:
-          rclpy.spin_once(node, timeout_sec=0.05)
+          rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
           if node.joints is not None and node.ee_pose is not None and node.gripper is not None:
             break
         print(node.render_status())
         return 0 if (node.joints is not None and node.ee_pose is not None) else 1
 
     payload = "abort" if args.cmd == "abort" else " ".join(args.query)
-    end_wait = time.monotonic() + 1.0
+    end_wait = time.monotonic() + PUB_MATCH_TIMEOUT_SEC
     while node.prompt_pub.get_subscription_count() == 0 and time.monotonic() < end_wait:
-      rclpy.spin_once(node, timeout_sec=0.05)
+      rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
     node.prompt_pub.publish(String(data=payload))
-    rclpy.spin_once(node, timeout_sec=0.1)
+    rclpy.spin_once(node, timeout_sec=POST_PUB_SPIN_SEC)
     print(f"Published /grasp_prompt: {payload!r}")
     return 0
   except KeyboardInterrupt:

@@ -22,12 +22,15 @@ from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+NODE_QUERY_TIMEOUT_SEC = 3.0
+
 
 def _query_running_nodes() -> set[str]:
   """Return active ROS 2 node names on the current domain without failing offline."""
   try:
     res = subprocess.run(
-        ["ros2", "node", "list"], capture_output=True, text=True, timeout=3.0, check=False)
+        ["ros2", "node", "list"],
+        capture_output=True, text=True, timeout=NODE_QUERY_TIMEOUT_SEC, check=False)
     if res.returncode != 0:
       return set()
     return {line.strip() for line in res.stdout.splitlines() if line.strip()}
@@ -42,6 +45,7 @@ def select_nodes_to_launch(
   urdf_file = os.path.join(pkg_share, "config", "M3Pro.urdf")
   offset_file = os.path.join(pkg_share, "config", "offset_value.yaml")
   config_file = os.path.join(pkg_share, "config", "manipulator_config.yaml")
+  ros_params_file = os.path.join(pkg_share, "config", "ros_params.yaml")
   with open(urdf_file, "r", encoding="utf-8") as fh:
     robot_description = fh.read()
 
@@ -54,12 +58,14 @@ def select_nodes_to_launch(
       (("/m3pro_arm_feedback_node",), "m3pro_arm_feedback_node",
        lambda: Node(package="m3pro_manipulator_cpp", executable="arm_feedback_node",
                     name="m3pro_arm_feedback_node", output="screen",
-                    parameters=[{"urdf_path": urdf_file, "offset_yaml_path": offset_file,
-                                 "config_yaml_path": config_file, "publish_rate_hz": 50.0}])),
+                    parameters=[ros_params_file,
+                                {"urdf_path": urdf_file, "offset_yaml_path": offset_file,
+                                 "config_yaml_path": config_file}])),
       (("/m3pro_block_grasp_node",), "m3pro_block_grasp_node",
        lambda: Node(package="m3pro_manipulator_cpp", executable="block_grasp_node",
                     name="m3pro_block_grasp_node", output="screen",
-                    parameters=[{"urdf_path": urdf_file, "offset_yaml_path": offset_file,
+                    parameters=[ros_params_file,
+                                {"urdf_path": urdf_file, "offset_yaml_path": offset_file,
                                  "config_yaml_path": config_file, "dry_run": dry_run,
                                  "default_target_color": default_target_color}])),
   ]

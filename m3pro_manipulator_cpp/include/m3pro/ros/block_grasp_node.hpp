@@ -62,7 +62,7 @@ class BlockGraspNode final : public rclcpp::Node {
   std::shared_ptr<const m3pro::core::CollisionGuard> guard_{};
   std::shared_ptr<m3pro::core::GraspIkSolver> ik_solver_{};
   std::shared_ptr<m3pro::core::ArmStateEstimator> estimator_{};
-  std::shared_ptr<m3pro::core::RingBufferTracer<1024>> tracer_{};
+  std::shared_ptr<m3pro::core::RingBufferTracer<m3pro::core::kDefaultTraceCapacity>> tracer_{};
   std::shared_ptr<m3pro::core::PipelineMetrics> metrics_{};
   std::shared_ptr<RosCommandSink> cmd_sink_{};
 
@@ -77,6 +77,7 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::BlockMeasurement3D latest_meas_{};
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   bool has_external_bbox_{false};
+  uint64_t measurement_stale_ns_{0};
   m3pro::core::Detection2D external_bbox_{};
   sensor_msgs::msg::Image::SharedPtr latest_depth_msg_{};
 
