@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Lightweight one-shot ROS 2 CLI for inspecting M3 Pro feedback and triggering grasps.
+
+Runs on-demand (zero background CPU/memory overhead); all continuous real-time
+perception, kinematics, feedback, and control run in C++ (`arm_feedback_node`
+and `block_grasp_node`).
+
+Usage:
+  ros2 run m3pro_manipulator_cpp m3pro_ctl.py status [--watch] [--timeout 3.0]
+  ros2 run m3pro_manipulator_cpp m3pro_ctl.py grab "green block"
+  ros2 run m3pro_manipulator_cpp m3pro_ctl.py abort
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import time
+from typing import Optional
+
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64, Float64MultiArray, String
+
+
+def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, float, float]:
+  sinr = 2.0 * (qw * qx + qy * qz)
+  cosr = 1.0 - 2.0 * (qx * qx + qy * qy)
+  roll = math.atan2(sinr, cosr)
+  sinp = max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx)))
+  pitch = math.asin(sinp)
+  siny = 2.0 * (qw * qz + qx * qy)
+  cosy = 1.0 - 2.0 * (qy * qy + qz * qz)
+  yaw = math.atan2(siny, cosy)
+  return roll, pitch, yaw
+
+
+class M3ProCliNode(Node):
+  def __init__(self) -> None:
+    super().__init__("m3pro_ctl_cli")
+    self.joints: Optional[JointState] = None
+    self.ee_pose: Optional[PoseStamped] = None
+    self.gripper: Optional[Float64MultiArray] = None
+    self.block_pose: Optional[PoseStamped] = None
+    self.block_dist: Optional[float] = None
+    self.grasp_status: Optional[str] = None
+
+    self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
+    self.create_subscription(PoseStamped, "/m3pro/ee_pose", self._on_ee, 10)
+    self.create_subscription(Float64MultiArray, "/m3pro/gripper_state", self._on_grip, 10)
+    self.create_subscription(PoseStamped, "/m3pro/block_pose", self._on_block_pose, 10)
+    self.create_subscription(Float64, "/m3pro/block_distance_m", self._on_block_dist, 10)
+    self.create_subscription(String, "/m3pro/grasp_status", self._on_status, 10)
+    self.prompt_pub = self.create_publisher(String, "/grasp_prompt", 10)
+
+  def _on_joints(self, msg: JointState) -> None:
+    self.joints = msg
+
+  def _on_ee(self, msg: PoseStamped) -> None:
+    self.ee_pose = msg
+
+  def _on_grip(self, msg: Float64MultiArray) -> None:
+    self.gripper = msg
+
+  def _on_block_pose(self, msg: PoseStamped) -> None:
+    self.block_pose = msg
+
+  def _on_block_dist(self, msg: Float64) -> None:
+    self.block_dist = float(msg.data)
+
+  def _on_status(self, msg: String) -> None:
+    self.grasp_status = msg.data
+
+  def render_status(self) -> str:
+    lines = ["=== M3 Pro Manipulator Feedback ==="]
+    if self.joints is not None and len(self.joints.position) >= 6:
+      kin_deg = [round(math.degrees(p) + 90.0, 1) for p in self.joints.position[:5]]
+      lines.append(f"Arm joints (kin deg) : j1..j5 = {kin_deg}")
+    else:
+      lines.append("Arm joints (kin deg) : <no /joint_states received>")
+
+    if self.gripper is not None and len(self.gripper.data) >= 6:
+      d = self.gripper.data
+      lines.append(
+          f"Gripper              : wire={d[0]:.1f} deg, rlink1={d[1]:.3f} rad, "
+          f"closure={d[2] * 100.0:.0f}%, aperture={d[3] * 1000.0:.1f} mm, "
+          f"moving={bool(d[4] > 0.5)}, in_jaws={bool(d[5] > 0.5)}"
+      )
+    else:
+      lines.append("Gripper              : <no /m3pro/gripper_state received>")
+
+    if self.ee_pose is not None:
+      p = self.ee_pose.pose.position
+      q = self.ee_pose.pose.orientation
+      r, pit, y = _quat_to_rpy(q.x, q.y, q.z, q.w)
+      lines.append(
+          f"End-effector (base)  : xyz=({p.x:.4f}, {p.y:.4f}, {p.z:.4f}) m, "
+          f"rpy=({math.degrees(r):.1f}, {math.degrees(pit):.1f}, {math.degrees(y):.1f}) deg"
+      )
+    else:
+      lines.append("End-effector (base)  : <no /m3pro/ee_pose received>")
+
+    if self.block_pose is not None:
+      bp = self.block_pose.pose.position
+      bq = self.block_pose.pose.orientation
+      _, _, byaw = _quat_to_rpy(bq.x, bq.y, bq.z, bq.w)
+      dist = self.block_dist if self.block_dist is not None else math.hypot(bp.x, bp.y)
+      lines.append(
+          f"Detected block (base): xyz=({bp.x:.3f}, {bp.y:.3f}, {bp.z:.3f}) m, "
+          f"dist={dist:.3f} m, yaw={math.degrees(byaw):.1f} deg"
+      )
+    else:
+      lines.append("Detected block (base): <none>")
+
+    if self.grasp_status is not None:
+      lines.append(f"Grasp supervisor     : {self.grasp_status}")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+  parser = argparse.ArgumentParser(description="M3 Pro manipulator status & grasp CLI.")
+  sub = parser.add_subparsers(dest="cmd", required=True)
+
+  st_p = sub.add_parser("status", help="Inspect live arm, gripper, EE pose, and block distance.")
+  st_p.add_argument("--watch", action="store_true", help="Refresh status continuously.")
+  st_p.add_argument("--timeout", type=float, default=2.5, help="Wait timeout (seconds).")
+
+  gr_p = sub.add_parser("grab", help="Publish a grasp prompt on /grasp_prompt.")
+  gr_p.add_argument("query", nargs="+", help="Target description, e.g. 'green block' or 'any'.")
+
+  sub.add_parser("abort", help="Immediately abort grasp and zero /cmd_vel.")
+  args = parser.parse_args(argv)
+
+  rclpy.init()
+  node = M3ProCliNode()
+  try:
+    if args.cmd == "status":
+      deadline = time.monotonic() + args.timeout
+      if args.watch:
+        while rclpy.ok():
+          rclpy.spin_once(node, timeout_sec=0.2)
+          print("\033[2J\033[H" + node.render_status(), flush=True)
+          time.sleep(0.25)
+      else:
+        while rclpy.ok() and time.monotonic() < deadline:
+          rclpy.spin_once(node, timeout_sec=0.05)
+          if node.joints is not None and node.ee_pose is not None and node.gripper is not None:
+            break
+        print(node.render_status())
+        return 0 if (node.joints is not None and node.ee_pose is not None) else 1
+
+    payload = "abort" if args.cmd == "abort" else " ".join(args.query)
+    end_wait = time.monotonic() + 1.0
+    while node.prompt_pub.get_subscription_count() == 0 and time.monotonic() < end_wait:
+      rclpy.spin_once(node, timeout_sec=0.05)
+    node.prompt_pub.publish(String(data=payload))
+    rclpy.spin_once(node, timeout_sec=0.1)
+    print(f"Published /grasp_prompt: {payload!r}")
+    return 0
+  except KeyboardInterrupt:
+    return 0
+  finally:
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == "__main__":
+  sys.exit(main())
