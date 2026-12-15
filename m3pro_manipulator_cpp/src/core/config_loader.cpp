@@ -64,7 +64,7 @@ bool parse_color_bands_for(
   }
   const YAML::Node seq = parent[key];
   // Red spans across OpenCV's 0/179 hue wrap boundary and may specify up to 2 sub-bands.
-  if (!seq.IsSequence() || seq.empty() || seq.size() > kMaxColorSubBands) {
+  if (!seq.IsSequence() || seq.size() == 0 || seq.size() > kMaxColorSubBands) {
     return false;
   }
   auto& dst = table.bands[static_cast<std::size_t>(cid)];
@@ -119,8 +119,12 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
         {"open_deg", &cfg.gripper.open_deg}, {"close_deg", &cfg.gripper.close_deg}, {"min_deg", &cfg.gripper.min_deg},
         {"max_deg", &cfg.gripper.max_deg}, {"min_close_deg", &cfg.gripper.min_close_deg},
         {"max_close_deg", &cfg.gripper.max_close_deg}, {"max_aperture_m", &cfg.gripper.max_aperture_m},
-        {"urdf_rlink1_open_rad", &cfg.gripper.urdf_rlink1_open_rad}, {"urdf_rlink1_close_rad", &cfg.gripper.urdf_rlink1_close_rad},
-        {"verify_min_depth_m", &cfg.gripper.verify_min_depth_m}, {"verify_max_depth_m", &cfg.gripper.verify_max_depth_m},
+        {"min_graspable_width_m", &cfg.gripper.min_graspable_width_m},
+        {"squeeze_margin_m", &cfg.gripper.squeeze_margin_m},
+        {"urdf_rlink1_open_rad", &cfg.gripper.urdf_rlink1_open_rad},
+        {"urdf_rlink1_close_rad", &cfg.gripper.urdf_rlink1_close_rad},
+        {"verify_min_depth_m", &cfg.gripper.verify_min_depth_m},
+        {"verify_max_depth_m", &cfg.gripper.verify_max_depth_m},
         {"verify_min_valid_ratio", &cfg.gripper.verify_min_valid_ratio}});
   }
   if (const YAML::Node ws = root["workspace"]) {
@@ -129,6 +133,8 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
         {"sweet_spot_x_m", &cfg.workspace.sweet_spot_x_m}, {"sweet_spot_y_tol_m", &cfg.workspace.sweet_spot_y_tol_m},
         {"min_grasp_z_m", &cfg.workspace.min_grasp_z_m}, {"max_grasp_z_m", &cfg.workspace.max_grasp_z_m},
         {"min_link_z_m", &cfg.workspace.min_link_z_m}, {"pregrasp_z_offset_m", &cfg.workspace.pregrasp_z_offset_m},
+        {"grasp_x_offset_m", &cfg.workspace.grasp_x_offset_m},
+        {"grasp_y_offset_m", &cfg.workspace.grasp_y_offset_m},
         {"grasp_z_offset_m", &cfg.workspace.grasp_z_offset_m}});
   }
   if (const YAML::Node ba = root["base_approach"]) {
@@ -140,6 +146,30 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
         {"y_tol_m", &cfg.base_approach.y_tol_m}, {"yaw_tol_rad", &cfg.base_approach.yaw_tol_rad}});
     read_opt(ba, "target_lost_timeout_ms", cfg.base_approach.target_lost_timeout_ms);
     read_opt(ba, "approach_timeout_ms", cfg.base_approach.approach_timeout_ms);
+  }
+}
+
+void load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) {
+  if (const YAML::Node sf = root["safety"]) {
+    read_doubles(sf, {
+        {"floor_link_min_z_m", &cfg.safety.floor_link_min_z_m},
+        {"floor_dcw2_min_z_m", &cfg.safety.floor_dcw2_min_z_m},
+        {"floor_wrist5_min_z_m", &cfg.safety.floor_wrist5_min_z_m},
+        {"floor_gripper_body_min_z_m", &cfg.safety.floor_gripper_body_min_z_m},
+        {"floor_gripper_tcp_min_z_m", &cfg.safety.floor_gripper_tcp_min_z_m},
+        {"link_sphere_radius_m", &cfg.safety.link_sphere_radius_m},
+        {"wrist4_sphere_radius_m", &cfg.safety.wrist4_sphere_radius_m},
+        {"dcw2_sphere_radius_m", &cfg.safety.dcw2_sphere_radius_m},
+        {"wrist5_sphere_radius_m", &cfg.safety.wrist5_sphere_radius_m}});
+    read_opt(sf, "trajectory_interp_steps", cfg.safety.trajectory_interp_steps);
+  }
+  if (const YAML::Node sup = root["supervisor"]) {
+    read_opt(sup, "required_consistent_samples", cfg.supervisor.required_consistent_samples);
+    read_opt(sup, "sample_spread_tol_m", cfg.supervisor.sample_spread_tol_m);
+    read_opt(sup, "settle_hold_ms", cfg.supervisor.settle_hold_ms);
+    read_opt(sup, "arm_step_timeout_ms", cfg.supervisor.arm_step_timeout_ms);
+    read_opt(sup, "max_approach_retries", cfg.supervisor.max_approach_retries);
+    read_opt(sup, "min_arm_motion_observe_ms", cfg.supervisor.min_arm_motion_observe_ms);
   }
 }
 
@@ -185,6 +215,7 @@ Result<CalibrationConfig> load_and_validate_calibration(
       return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid arm section");
     }
     load_gripper_and_workspace(root, cfg);
+    load_safety_and_supervisor(root, cfg);
     if (const YAML::Node det = root["detector"]) {
       read_opt(det, "min_area_px", cfg.detector.min_area_px);
       read_opt(det, "conf_area_px", cfg.detector.conf_area_px);

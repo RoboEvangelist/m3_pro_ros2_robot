@@ -141,14 +141,11 @@ GripperFeedback M3ProKinematics::gripper_deg_to_feedback(
 }
 
 double M3ProKinematics::width_to_gripper_close_deg(const double width_m) const noexcept {
-  constexpr double kMinGraspableWidthM = 0.005;
-  // Target slightly narrower than measured block width to ensure firm jaw compliance grip.
-  constexpr double kGripperSqueezeMarginM = 0.006;
-  if (!std::isfinite(width_m) || width_m <= kMinGraspableWidthM ||
+  if (!std::isfinite(width_m) || width_m <= calib_.gripper.min_graspable_width_m ||
       width_m >= calib_.gripper.max_aperture_m) {
     return calib_.gripper.close_deg;
   }
-  const double target_gap = std::max(0.0, width_m - kGripperSqueezeMarginM);
+  const double target_gap = std::max(0.0, width_m - calib_.gripper.squeeze_margin_m);
   const double frac = 1.0 - std::clamp(target_gap / calib_.gripper.max_aperture_m, 0.0, 1.0);
   const double deg =
       calib_.gripper.min_deg + frac * (calib_.gripper.max_deg - calib_.gripper.min_deg);

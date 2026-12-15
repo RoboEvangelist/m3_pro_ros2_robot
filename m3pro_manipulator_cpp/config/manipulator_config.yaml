@@ -43,6 +43,8 @@ gripper:
   min_close_deg: 132.0
   max_close_deg: 155.0
   max_aperture_m: 0.068
+  min_graspable_width_m: 0.005
+  squeeze_margin_m: 0.006
   urdf_rlink1_open_rad: 0.0
   urdf_rlink1_close_rad: -0.95
   verify_enabled: false
@@ -60,6 +62,8 @@ workspace:
   max_grasp_z_m: 0.28
   min_link_z_m: 0.045
   pregrasp_z_offset_m: 0.055
+  grasp_x_offset_m: 0.000
+  grasp_y_offset_m: 0.000
   grasp_z_offset_m: 0.000
 
 base_approach:
@@ -92,3 +96,25 @@ detector:
       - [100, 90, 40, 130, 255, 255]
     orange:
       - [10, 100, 90, 20, 255, 255]
+
+safety:
+  # Minimum heights and link bounding radii guarding URDF chassis, screen, and lidars.
+  floor_link_min_z_m: 0.045
+  floor_dcw2_min_z_m: 0.048
+  floor_wrist5_min_z_m: 0.040
+  floor_gripper_body_min_z_m: 0.025
+  floor_gripper_tcp_min_z_m: 0.012
+  link_sphere_radius_m: 0.020
+  wrist4_sphere_radius_m: 0.022
+  dcw2_sphere_radius_m: 0.036
+  wrist5_sphere_radius_m: 0.024
+  trajectory_interp_steps: 10
+
+supervisor:
+  # State-machine sample consensus, settle timing, and retry limits.
+  required_consistent_samples: 3
+  sample_spread_tol_m: 0.025
+  settle_hold_ms: 400
+  arm_step_timeout_ms: 6000
+  max_approach_retries: 2
+  min_arm_motion_observe_ms: 100

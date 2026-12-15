@@ -117,8 +117,8 @@ void GraspSupervisor::step_arm_phase(
     return;
   }
   // Wait briefly after publishing servo command so state estimator / telemetry can mark motion.
-  constexpr uint64_t kMinArmMotionObserveMs = 100;
-  if (state_elapsed_ms >= kMinArmMotionObserveMs && !arm_snapshot.is_moving) {
+  if (static_cast<int64_t>(state_elapsed_ms) >= cfg_.min_arm_motion_observe_ms &&
+      !arm_snapshot.is_moving) {
     enter_state(next_state, now_ns);
   } else if (static_cast<int64_t>(state_elapsed_ms) > cfg_.arm_step_timeout_ms) {
     fail(StatusCode::kTimeout, now_ns);

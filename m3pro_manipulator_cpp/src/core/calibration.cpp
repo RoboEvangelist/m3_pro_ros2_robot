@@ -49,7 +49,8 @@ Status CalibrationConfig::validate() const noexcept {
     return Status::error(StatusCode::kValidationFailed, "Invalid arm timing or slew rate");
   }
   if (gripper.min_deg >= gripper.max_deg || gripper.open_deg < gripper.min_deg ||
-      gripper.close_deg > gripper.max_deg || gripper.max_aperture_m <= 0.0) {
+      gripper.close_deg > gripper.max_deg || gripper.max_aperture_m <= 0.0 ||
+      gripper.min_graspable_width_m <= 0.0 || gripper.squeeze_margin_m < 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid gripper limits or aperture");
   }
   if (workspace.min_reach_r_m <= 0.0 || workspace.min_reach_r_m >= workspace.max_reach_r_m ||
@@ -69,6 +70,10 @@ Status CalibrationConfig::validate() const noexcept {
   }
   if (detector.min_area_px == 0 || detector.conf_area_px < detector.min_area_px) {
     return Status::error(StatusCode::kValidationFailed, "Invalid detector area thresholds");
+  }
+  if (supervisor.required_consistent_samples == 0 || supervisor.sample_spread_tol_m <= 0.0 ||
+      supervisor.arm_step_timeout_ms <= 0 || supervisor.min_arm_motion_observe_ms < 0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid supervisor parameters");
   }
   return Status::success();
 }

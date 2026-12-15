@@ -88,21 +88,22 @@ bool GraspIkSolver::plan_safe_grasp(
     return false;
   }
   const WorkspaceParams& ws = kin_->calibration().workspace;
-  const double r_xy = std::hypot(target_base.x(), target_base.y());
+  // Apply YAML-tunable X/Y offsets (e.g. front-surface depth bias on vertical cylinders).
+  const double gx = target_base.x() + ws.grasp_x_offset_m;
+  const double gy = target_base.y() + ws.grasp_y_offset_m;
+  const double r_xy = std::hypot(gx, gy);
   if (r_xy < ws.min_reach_r_m || r_xy > ws.max_reach_r_m) {
     return false;
   }
 
   const GraspIkOptions opts;
-  const Eigen::Vector3d grasp_pt(
-      target_base.x(), target_base.y(), target_base.z() + ws.grasp_z_offset_m);
+  const Eigen::Vector3d grasp_pt(gx, gy, target_base.z() + ws.grasp_z_offset_m);
   if (!solve_grasp_ik(grasp_pt, object_yaw_base_rad, opts, grasp_out)) {
     return false;
   }
 
   // Match pre-grasp approach pitch to the grasp pitch first for near-vertical descent.
-  const Eigen::Vector3d pregrasp_pt(
-      target_base.x(), target_base.y(), target_base.z() + ws.pregrasp_z_offset_m);
+  const Eigen::Vector3d pregrasp_pt(gx, gy, target_base.z() + ws.pregrasp_z_offset_m);
   GraspIkOptions pre_opts = opts;
   pre_opts.use_fixed_pitch = true;
   pre_opts.fixed_pitch_rad = grasp_out.solved_pitch_rad;

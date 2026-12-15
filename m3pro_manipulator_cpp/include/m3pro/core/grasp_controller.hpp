@@ -76,6 +76,20 @@ struct GraspSupervisorConfig {
   int64_t settle_hold_ms{400};
   int64_t arm_step_timeout_ms{6000};
   int max_approach_retries{2};
+  int64_t min_arm_motion_observe_ms{100};
+
+  static constexpr GraspSupervisorConfig from_supervisor_params(
+      const SupervisorParams& p, const bool is_dry_run) noexcept {
+    return GraspSupervisorConfig{
+        is_dry_run,
+        p.required_consistent_samples,
+        p.sample_spread_tol_m,
+        p.settle_hold_ms,
+        p.arm_step_timeout_ms,
+        p.max_approach_retries,
+        p.min_arm_motion_observe_ms,
+    };
+  }
 };
 
 class GraspSupervisor {

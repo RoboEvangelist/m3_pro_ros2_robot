@@ -57,9 +57,11 @@ TEST(CalibrationTest, LoadsRealRobotFilesAndRejectsInvalidConfigs) {
   expect_invalid([](CalibrationConfig& c) { c.arm.kin_min_deg[0] = 200.0; });
   expect_invalid([](CalibrationConfig& c) { c.arm.max_slew_deg_per_sec = -1.0; });
   expect_invalid([](CalibrationConfig& c) { c.gripper.min_deg = 200.0; });
+  expect_invalid([](CalibrationConfig& c) { c.gripper.min_graspable_width_m = 0.0; });
   expect_invalid([](CalibrationConfig& c) { c.workspace.min_reach_r_m = 0.5; });
   expect_invalid([](CalibrationConfig& c) { c.base_approach.max_vx_mps = 0.0; });
   expect_invalid([](CalibrationConfig& c) { c.detector.min_area_px = 0; });
+  expect_invalid([](CalibrationConfig& c) { c.supervisor.required_consistent_samples = 0; });
 }
 
 TEST(KinematicsAndIkTest, ForwardKinematicsHandEyeJointsAndSafeArbitraryPoseIk) {

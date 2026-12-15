@@ -96,6 +96,9 @@ struct GripperCalibrationParams {
   double min_close_deg{132.0};
   double max_close_deg{155.0};
   double max_aperture_m{kDefaultGripperMaxApertureM};
+  double min_graspable_width_m{0.005};
+  // Target slightly narrower than measured block width to ensure firm jaw compliance grip.
+  double squeeze_margin_m{0.006};
   double urdf_rlink1_open_rad{0.0};
   double urdf_rlink1_close_rad{-0.95};
   // DaBai DCW2 minimum stereo baseline range is ~0.06-0.20 m; depth in jaws may drop out.
@@ -114,6 +117,8 @@ struct WorkspaceParams {
   double max_grasp_z_m{0.28};
   double min_link_z_m{0.045};
   double pregrasp_z_offset_m{0.055};
+  double grasp_x_offset_m{0.0};
+  double grasp_y_offset_m{0.0};
   double grasp_z_offset_m{0.0};
 };
 
@@ -139,6 +144,15 @@ struct DetectorParams {
   ColorBandTable color_bands{ColorBandTable::defaults()};
 };
 
+struct SupervisorParams {
+  uint32_t required_consistent_samples{3};
+  double sample_spread_tol_m{0.025};
+  int64_t settle_hold_ms{400};
+  int64_t arm_step_timeout_ms{6000};
+  int max_approach_retries{2};
+  int64_t min_arm_motion_observe_ms{100};
+};
+
 struct CalibrationConfig {
   // Hand-eye cartesian residual offset in arm base_link from offset_value.yaml calibration.
   Eigen::Vector3d cartesian_offset_base{0.0015198645076754946, 0.012559921068597654,
@@ -157,6 +171,7 @@ struct CalibrationConfig {
   SafetyEnvelopeParams safety{SafetyEnvelopeParams::defaults()};
   BaseApproachParams base_approach{};
   DetectorParams detector{};
+  SupervisorParams supervisor{};
 
   static CalibrationConfig defaults() noexcept;
   Status validate() const noexcept;
