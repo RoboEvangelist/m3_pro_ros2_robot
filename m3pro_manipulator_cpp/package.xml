@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>m3pro_manipulator_cpp</name>
+  <version>0.1.0</version>
+  <description>
+    Zero-allocation C++20 arm/gripper feedback, calibrated eye-in-hand RGB-D
+    block distance &amp; 3D pose estimation, and arbitrary-pose/distance mobile
+    manipulation package for the Yahboom ROSMASTER M3 Pro (ROS 2 Humble).
+  </description>
+  <maintainer email="RoboEvangelist@users.noreply.github.com">RoboEvangelist</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>diagnostic_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>arm_msgs</depend>
+  <depend>kdl_parser</depend>
+  <depend>orocos_kdl_vendor</depend>
+  <depend>eigen3_cmake_module</depend>
+  <depend>yaml-cpp</depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
