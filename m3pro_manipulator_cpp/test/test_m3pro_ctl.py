@@ -12,6 +12,7 @@ from pathlib import Path
 os.environ["ROS_DOMAIN_ID"] = "97"
 
 import rclpy
+from arm_msgs.msg import ArmJoint, ArmJoints
 from geometry_msgs.msg import PoseStamped
 from launch.actions import LogInfo
 from launch_ros.actions import Node
@@ -130,6 +131,20 @@ class TestM3ProCtl(unittest.TestCase):
                        "/m3pro_block_grasp_node"})
     self.assertEqual([a for a in all_busy if isinstance(a, Node)], [])
     self.assertEqual(len([a for a in all_busy if isinstance(a, LogInfo)]), 3)
+
+  def test_arm_msgs_python_type_support(self) -> None:
+    msg = ArmJoints(joint1=90, joint2=130, joint3=0, joint4=5, joint5=90, joint6=30, time=1500)
+    single = ArmJoint(id=6, joint=30, time=1200)
+    self.assertEqual(msg.joint1, 90)
+    self.assertEqual(single.id, 6)
+    node = rclpy.create_node("test_arm_msgs_ts")
+    try:
+      pub6 = node.create_publisher(ArmJoints, "/test_arm6_ts", 10)
+      pub1 = node.create_publisher(ArmJoint, "/test_arm1_ts", 10)
+      pub6.publish(msg)
+      pub1.publish(single)
+    finally:
+      node.destroy_node()
 
 
 if __name__ == "__main__":

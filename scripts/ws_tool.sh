@@ -31,7 +31,8 @@ case "$CMD" in
     cd "$WS_DIR"
     colcon build \
       --packages-select arm_msgs m3pro_manipulator_cpp \
-      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DM3PRO_ENABLE_COVERAGE=OFF
+      --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DM3PRO_ENABLE_COVERAGE=OFF \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3 -DPython3_EXECUTABLE=/usr/bin/python3
     ;;
   test)
     cd "$WS_DIR"
@@ -50,7 +51,8 @@ case "$CMD" in
     rm -rf "$WS_DIR/build/m3pro_manipulator_cpp/test_results" 2>/dev/null || true
     colcon build \
       --packages-select arm_msgs m3pro_manipulator_cpp \
-      --cmake-args -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DM3PRO_ENABLE_COVERAGE=ON
+      --cmake-args -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DM3PRO_ENABLE_COVERAGE=ON \
+        -DPYTHON_EXECUTABLE=/usr/bin/python3 -DPython3_EXECUTABLE=/usr/bin/python3
     set +u
     source "$WS_DIR/install/setup.bash"
     set -u
