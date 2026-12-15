@@ -121,14 +121,16 @@ void BlockGraspNode::on_control_tick() {
     std::snprintf(
         buf, sizeof(buf),
         "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"dry_run\":%s,"
-        "\"dist_m\":%.3f,\"target_xyz\":[%.3f,%.3f,%.3f],\"yaw_deg\":%.1f}",
+        "\"dist_m\":%.3f,\"target_xyz\":[%.3f,%.3f,%.3f],\"yaw_deg\":%.1f,"
+        "\"grip_deg\":%.1f,\"load_a\":%.3f}",
         static_cast<unsigned long>(supervisor_->trace_id()), static_cast<int>(st_name.size()),
         st_name.data(), static_cast<int>(err_name.size()), err_name.data(),
         supervisor_->dry_run() ? "true" : "false", supervisor_->locked_target().euclidean_distance_m,
         supervisor_->locked_target().centroid_base.x(),
         supervisor_->locked_target().centroid_base.y(),
         supervisor_->locked_target().centroid_base.z(),
-        supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg);
+        supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg,
+        supervisor_->active_grip_hold_deg(), supervisor_->last_load_amps());
     status_msg_.data = buf;
     status_pub_->publish(status_msg_);
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||
@@ -159,6 +161,7 @@ void BlockGraspNode::publish_diagnostics() {
   add_kv("ik_queries", std::to_string(metrics_->ik_queries.load()));
   add_kv("ik_successes", std::to_string(metrics_->ik_successes.load()));
   add_kv("safety_rejections", std::to_string(metrics_->safety_rejections.load()));
+  add_kv("compliant_load_stops", std::to_string(metrics_->compliant_load_stops.load()));
   add_kv("trace_events", std::to_string(tracer_->total_recorded()));
   arr.status.push_back(st);
   diag_pub_->publish(arr);

@@ -29,3 +29,21 @@ m3pro_block_grasp_node:
     depth_image_topic: "/camera/depth/image_raw"
     prompt_topic: "/grasp_prompt"
     corner_xy_topic: "/corner_xy"
+    gripper_load_topic: "/m3pro/gripper_load_amps"
+    rail_voltage_topic: "/m3pro/rail_voltage_v"
+    soc_current_topic: "/m3pro/soc_current_a"
+    battery_topic: "/battery"
+
+m3pro_power_monitor:
+  ros__parameters:
+    publish_rate_hz: 50.0
+    hwmon_voltage_mv_path: "/sys/class/hwmon/hwmon1/in1_input"
+    hwmon_current_ma_path: "/sys/class/hwmon/hwmon1/curr1_input"
+    rail_internal_resistance_ohm: 0.14
+    baseline_tracking_alpha: 0.03
+    baseline_freeze_delta_v: 0.018
+    baseline_max_freeze_sec: 2.0
+    load_ema_alpha: 0.35
+    rail_voltage_topic: "/m3pro/rail_voltage_v"
+    soc_current_topic: "/m3pro/soc_current_a"
+    gripper_load_topic: "/m3pro/gripper_load_amps"

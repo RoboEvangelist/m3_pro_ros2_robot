@@ -117,6 +117,27 @@ BlockGraspNode::BlockGraspNode(
   corner_sub_ = create_subscription<std_msgs::msg::Int16MultiArray>(
       decl_str("corner_xy_topic", "/corner_xy"), qos_depth,
       [this](const std_msgs::msg::Int16MultiArray::SharedPtr msg) { on_corner_xy(*msg); });
+  grip_load_sub_ = create_subscription<std_msgs::msg::Float32>(
+      decl_str("gripper_load_topic", "/m3pro/gripper_load_amps"), qos_depth,
+      [this](const std_msgs::msg::Float32::SharedPtr msg) {
+        supervisor_->on_load_current_amps(msg->data, steady_now_ns());
+      });
+  soc_curr_sub_ = create_subscription<std_msgs::msg::Float32>(
+      decl_str("soc_current_topic", "/m3pro/soc_current_a"), qos_depth,
+      [this](const std_msgs::msg::Float32::SharedPtr msg) { latest_soc_a_ = msg->data; });
+  rail_volt_sub_ = create_subscription<std_msgs::msg::Float32>(
+      decl_str("rail_voltage_topic", "/m3pro/rail_voltage_v"), qos_depth,
+      [this](const std_msgs::msg::Float32::SharedPtr msg) {
+        has_fast_rail_ = true;
+        supervisor_->on_rail_power_sample(msg->data, latest_soc_a_, steady_now_ns());
+      });
+  battery_sub_ = create_subscription<std_msgs::msg::Float32>(
+      decl_str("battery_topic", "/battery"), qos_depth,
+      [this](const std_msgs::msg::Float32::SharedPtr msg) {
+        if (!has_fast_rail_) {
+          supervisor_->on_rail_power_sample(msg->data, 0.0, steady_now_ns());
+        }
+      });
 
   control_timer_ = create_wall_timer(
       std::chrono::milliseconds(control_tick_ms), [this]() { on_control_tick(); });

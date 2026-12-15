@@ -10,6 +10,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int16_multi_array.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -77,6 +78,8 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::BlockMeasurement3D latest_meas_{};
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   bool has_external_bbox_{false};
+  bool has_fast_rail_{false};
+  double latest_soc_a_{0.0};
   uint64_t measurement_stale_ns_{0};
   m3pro::core::Detection2D external_bbox_{};
   sensor_msgs::msg::Image::SharedPtr latest_depth_msg_{};
@@ -100,6 +103,10 @@ class BlockGraspNode final : public rclcpp::Node {
   rclcpp::Subscription<arm_msgs::msg::ArmJoint>::SharedPtr arm1_sub_{};
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr prompt_sub_{};
   rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr corner_sub_{};
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr grip_load_sub_{};
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr rail_volt_sub_{};
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr soc_curr_sub_{};
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr battery_sub_{};
 
   rclcpp::TimerBase::SharedPtr control_timer_{};
   rclcpp::TimerBase::SharedPtr diag_timer_{};
