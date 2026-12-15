@@ -18,11 +18,12 @@ RosCommandSink::RosCommandSink(
 void RosCommandSink::send_arm6_wire(const m3pro::core::ServoWireCommand& cmd) noexcept {
   const uint64_t t_now = steady_now_ns();
   m3pro::core::ArmConfigurationSnapshot cur;
+  // Final synchronous collision gate before wire dispatch, guarding against stale plans.
   if (estimator_->snapshot(t_now, cur)) {
     const m3pro::core::JointArray5 target_kin = m3pro::core::wire_to_kin_deg(cmd);
     const auto safety = guard_->check_trajectory(
         *kin_, cur.kin_deg, cur.gripper.wire_deg, target_kin,
-        static_cast<double>(cmd.joints_deg[5]));
+        static_cast<double>(cmd.joints_deg[m3pro::core::kGripperWireIndex]));
     if (!safety.safe) {
       metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
       const auto zname = m3pro::core::collision_zone_name(safety.zone);
@@ -36,9 +37,10 @@ void RosCommandSink::send_arm6_wire(const m3pro::core::ServoWireCommand& cmd) no
   arm_msg_.joint3 = cmd.joints_deg[2];
   arm_msg_.joint4 = cmd.joints_deg[3];
   arm_msg_.joint5 = cmd.joints_deg[4];
-  arm_msg_.joint6 = cmd.joints_deg[5];
+  arm_msg_.joint6 = cmd.joints_deg[m3pro::core::kGripperWireIndex];
   arm_msg_.time = cmd.time_ms;
   arm_pub_->publish(arm_msg_);
+  // Update estimator immediately so back-to-back ticks observe the newly commanded target.
   estimator_->on_arm6_wire_command(cmd, t_now);
 }
 

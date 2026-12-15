@@ -44,10 +44,27 @@ ArmFeedbackNode::ArmFeedbackNode(const rclcpp::NodeOptions& options)
       decl_str("offset_yaml_path", pkg_share + "/config/offset_value.yaml");
   const std::string cfg_path =
       decl_str("config_yaml_path", pkg_share + "/config/manipulator_config.yaml");
+  constexpr double kDefaultFeedbackHz = 50.0;
+  constexpr double kMinFeedbackHz = 5.0;
+  constexpr double kMaxFeedbackHz = 200.0;
+  constexpr std::size_t kGripperStateFields = 6;
+  constexpr int64_t kDefaultQosDepth = 10;
+  constexpr int64_t kDefaultDiagQosDepth = 5;
+  constexpr int64_t kDefaultDiagPeriodMs = 1000;
+  constexpr int64_t kMinDiagPeriodMs = 100;
+
   const std::string arm6_topic = decl_str("arm6_topic", "/arm6_joints");
   const std::string arm1_topic = decl_str("arm1_topic", "/arm_joint");
   const std::string mcu_topic = decl_str("mcu_joint_states_topic", "/mcu/joint_states");
-  const double hz = std::clamp(declare_parameter<double>("publish_rate_hz", 50.0), 5.0, 200.0);
+  const double hz = std::clamp(
+      declare_parameter<double>("publish_rate_hz", kDefaultFeedbackHz),
+      kMinFeedbackHz, kMaxFeedbackHz);
+  const auto qos_depth = static_cast<std::size_t>(
+      std::max<int64_t>(1, declare_parameter<int64_t>("qos_depth", kDefaultQosDepth)));
+  const auto diag_qos_depth = static_cast<std::size_t>(
+      std::max<int64_t>(1, declare_parameter<int64_t>("diag_qos_depth", kDefaultDiagQosDepth)));
+  const auto diag_period_ms = std::max<int64_t>(
+      kMinDiagPeriodMs, declare_parameter<int64_t>("diagnostics_period_ms", kDefaultDiagPeriodMs));
 
   const auto cal_res =
       m3pro::core::load_and_validate_calibration(urdf_path, offset_path, cfg_path);
@@ -71,26 +88,27 @@ ArmFeedbackNode::ArmFeedbackNode(const rclcpp::NodeOptions& options)
   }
   joint_state_msg_.position.assign(m3pro::core::kNumUrdfJoints, 0.0);
   joint_state_msg_.velocity.assign(m3pro::core::kNumUrdfJoints, 0.0);
-  gripper_msg_.data.assign(6, 0.0);
+  gripper_msg_.data.assign(kGripperStateFields, 0.0);
   ee_pose_msg_.header.frame_id = "base_link";
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
   static_tf_broadcaster_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(*this);
   geometry_msgs::msg::TransformStamped tf_footprint;
   fill_tf(m3pro::core::SE3Pose::identity(), now(), "base_footprint", "base_link", tf_footprint);
   static_tf_broadcaster_->sendTransform(tf_footprint);
-  joint_states_pub_ = create_publisher<sensor_msgs::msg::JointState>("/joint_states", 10);
-  ee_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/ee_pose", 10);
-  gripper_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/m3pro/gripper_state", 10);
-  diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
+  joint_states_pub_ = create_publisher<sensor_msgs::msg::JointState>("/joint_states", qos_depth);
+  ee_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/ee_pose", qos_depth);
+  gripper_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/m3pro/gripper_state", qos_depth);
+  diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", diag_qos_depth);
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
-      arm6_topic, 10, [this](const arm_msgs::msg::ArmJoints::SharedPtr m) { on_arm6(*m); });
+      arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr m) { on_arm6(*m); });
   arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
-      arm1_topic, 10, [this](const arm_msgs::msg::ArmJoint::SharedPtr m) { on_arm1(*m); });
+      arm1_topic, qos_depth, [this](const arm_msgs::msg::ArmJoint::SharedPtr m) { on_arm1(*m); });
   mcu_sub_ = create_subscription<sensor_msgs::msg::JointState>(
-      mcu_topic, 10, [this](const sensor_msgs::msg::JointState::SharedPtr m) { on_mcu_joints(*m); });
+      mcu_topic, qos_depth, [this](const sensor_msgs::msg::JointState::SharedPtr m) { on_mcu_joints(*m); });
   const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / hz));
   timer_ = create_wall_timer(period, [this]() { on_timer(); });
-  diag_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() { publish_diagnostics(); });
+  diag_timer_ = create_wall_timer(
+      std::chrono::milliseconds(diag_period_ms), [this]() { publish_diagnostics(); });
   RCLCPP_INFO(get_logger(), "m3pro_arm_feedback_node ready (rate=%.1f Hz, joints=%zu)", hz, m3pro::core::kNumUrdfJoints);
 }
 
@@ -107,16 +125,19 @@ void ArmFeedbackNode::on_arm1(const arm_msgs::msg::ArmJoint& msg) {
 }
 
 void ArmFeedbackNode::on_mcu_joints(const sensor_msgs::msg::JointState& msg) {
-  if (msg.position.size() < 6) {
+  if (msg.position.size() < m3pro::core::kNumWireServos) {
     return;
   }
+  // Convert URDF radians (5 arm joints + rlink1 gripper at index 5) into servo kinematic deg.
   m3pro::core::JointArray5 kin_deg{};
   for (std::size_t i = 0; i < m3pro::core::kNumArmJoints; ++i) {
-    kin_deg[i] = msg.position[i] * m3pro::core::kRadToDeg + 90.0;
+    kin_deg[i] = msg.position[i] * m3pro::core::kRadToDeg + m3pro::core::kUrdfZeroOffsetDeg;
   }
   const auto& g = kin_->calibration().gripper;
   const double span_rad = g.urdf_rlink1_close_rad - g.urdf_rlink1_open_rad;
-  const double frac = std::clamp((msg.position[5] - g.urdf_rlink1_open_rad) / span_rad, 0.0, 1.0);
+  const double frac = std::clamp(
+      (msg.position[m3pro::core::kGripperWireIndex] - g.urdf_rlink1_open_rad) / span_rad,
+      0.0, 1.0);
   estimator_->on_hardware_readback(kin_deg, g.min_deg + frac * (g.max_deg - g.min_deg), steady_now_ns());
 }
 
@@ -174,13 +195,15 @@ void ArmFeedbackNode::publish_diagnostics() {
     kv.value = v;
     st.values.push_back(kv);
   };
-  char buf[96];
+  constexpr std::size_t kDiagFormatBufLen = 96;
+  char buf[kDiagFormatBufLen];
   std::snprintf(buf, sizeof(buf), "[%.1f, %.1f, %.1f, %.1f, %.1f]", snap_.kin_deg[0],
                 snap_.kin_deg[1], snap_.kin_deg[2], snap_.kin_deg[3], snap_.kin_deg[4]);
   add_kv("kin_joints_deg", buf);
-  std::snprintf(buf, sizeof(buf), "%.1f deg (%.1f mm)", snap_.gripper.wire_deg, snap_.gripper.aperture_m * 1000.0);
+  std::snprintf(buf, sizeof(buf), "%.1f deg (%.1f mm)", snap_.gripper.wire_deg,
+                snap_.gripper.aperture_m * m3pro::core::kMToMm);
   add_kv("gripper", buf);
-  std::snprintf(buf, sizeof(buf), "%.1f mm", safety_report_.min_clearance_m * 1000.0);
+  std::snprintf(buf, sizeof(buf), "%.1f mm", safety_report_.min_clearance_m * m3pro::core::kMToMm);
   add_kv("min_clearance_mm", buf);
   add_kv("collision_zone", std::string(m3pro::core::collision_zone_name(safety_report_.zone)));
   add_kv("wire_commands_observed", std::to_string(wire_msgs_seen_));

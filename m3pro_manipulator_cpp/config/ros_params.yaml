@@ -1,0 +1,31 @@
+# ROS 2 node parameters for M3 Pro C++ workstation nodes (no C++ rebuild required).
+# Indentation: 2 spaces, no tabs.
+
+m3pro_arm_feedback_node:
+  ros__parameters:
+    publish_rate_hz: 50.0
+    diagnostics_period_ms: 1000
+    qos_depth: 10
+    diag_qos_depth: 5
+    arm6_topic: "/arm6_joints"
+    arm1_topic: "/arm_joint"
+    mcu_joint_states_topic: "/mcu/joint_states"
+
+m3pro_block_grasp_node:
+  ros__parameters:
+    dry_run: true
+    default_target_color: "any"
+    control_tick_ms: 50
+    diagnostics_period_ms: 1000
+    measurement_stale_ms: 500
+    qos_depth: 10
+    diag_qos_depth: 5
+    arm6_topic: "/arm6_joints"
+    arm1_topic: "/arm_joint"
+    cmd_vel_topic: "/cmd_vel"
+    color_info_topic: "/camera/color/camera_info"
+    depth_info_topic: "/camera/depth/camera_info"
+    color_image_topic: "/camera/color/image_raw"
+    depth_image_topic: "/camera/depth/image_raw"
+    prompt_topic: "/grasp_prompt"
+    corner_xy_topic: "/corner_xy"
