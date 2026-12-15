@@ -67,7 +67,7 @@ class CompliantGripperController {
 
   double active_load_amps(
       const uint64_t now_ns, const CompliantGripperParams& p,
-      uint64_t& sample_token_out, bool& fresh_out) const noexcept;
+      uint64_t& sample_token_out, double& raw_load_out, bool& fresh_out) const noexcept;
   GripStepAction apply_relief_stop(
       const uint64_t now_ns, const CompliantGripperParams& p, const double backoff_deg,
       const GripCloseStopReason reason, double& target_grip_deg_out,
@@ -87,12 +87,15 @@ class CompliantGripperController {
   bool pre_close_sent_{false};
 
   double direct_load_a_{0.0};
+  double direct_raw_a_{0.0};
+  double direct_tare_a_{0.0};
   uint64_t last_direct_ns_{0};
   uint64_t direct_sample_seq_{0};
 
   double latest_comp_v_{0.0};
   double rail_ref_v_{0.0};
   double sag_load_a_{0.0};
+  double sag_raw_a_{0.0};
   uint64_t last_rail_ns_{0};
   uint64_t rail_sample_seq_{0};
   bool has_rail_ref_{false};

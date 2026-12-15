@@ -90,10 +90,10 @@ struct ArmCalibrationParams {
 
 struct GripperCalibrationParams {
   double open_deg{kDefaultGripperOpenWireDeg};
-  double close_deg{142.0};
+  double close_deg{122.0};
   double min_deg{kDefaultGripperOpenWireDeg};
   double max_deg{kHalfTurnDeg};
-  double min_close_deg{132.0};
+  double min_close_deg{114.0};
   double max_close_deg{155.0};
   double max_aperture_m{kDefaultGripperMaxApertureM};
   double min_graspable_width_m{0.005};
@@ -153,19 +153,19 @@ struct CompliantGripperParams {
   // Degrees outside geometric object surface where fast pre-close switches to slow stepping.
   double pre_contact_clearance_deg{6.0};
   // Virtual-spring compliance cap: max squeeze degrees past surface contact (F_max / k_jaw).
-  double max_compliance_squeeze_deg{34.0};
-  double nominal_step_deg{4.0};
+  double max_compliance_squeeze_deg{24.0};
+  double nominal_step_deg{3.0};
   double min_step_deg{1.0};
   // Elastic relief degrees backed off upon reaching target grip current or hard stall.
-  double hold_relief_deg{1.0};
-  double stall_backoff_deg{2.5};
+  double hold_relief_deg{1.5};
+  double stall_backoff_deg{3.0};
   int64_t pre_close_time_ms{400};
-  int64_t step_period_ms{140};
+  int64_t step_period_ms{160};
   int64_t step_settle_ms{150};
   // Target steady-state servo load current (A) where closing stops (object gripped).
-  double target_grip_current_a{0.18};
+  double target_grip_current_a{0.11};
   // Hard stall over-current threshold (A) triggering immediate stall_backoff_deg relief.
-  double max_stall_current_a{0.48};
+  double max_stall_current_a{0.36};
   // Effective 3S battery + harness DC resistance (Ohm) converting compensated sag to Amps.
   double rail_internal_resistance_ohm{0.14};
   double load_ema_alpha{0.45};

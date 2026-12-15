@@ -85,7 +85,7 @@ class PowerMonitorNode(Node):
     r_ohm = float(self.declare_parameter("rail_internal_resistance_ohm", 0.14).value)
     b_alpha = float(self.declare_parameter("baseline_tracking_alpha", 0.03).value)
     freeze_dv = float(self.declare_parameter("baseline_freeze_delta_v", 0.018).value)
-    max_freeze_sec = float(self.declare_parameter("baseline_max_freeze_sec", 2.0).value)
+    max_freeze_sec = float(self.declare_parameter("baseline_max_freeze_sec", 0.9).value)
     ema_alpha = float(self.declare_parameter("load_ema_alpha", 0.35).value)
     rail_topic = str(self.declare_parameter("rail_voltage_topic", "/m3pro/rail_voltage_v").value)
     soc_topic = str(self.declare_parameter("soc_current_topic", "/m3pro/soc_current_a").value)
@@ -109,8 +109,8 @@ class PowerMonitorNode(Node):
         self.get_logger().warning(f"INA3221 hwmon unavailable at {self._v_path}; waiting.")
       return False
     rail_v, soc_a, load_a = self.estimator.update(v_mv, c_ma)
-    self._rail_pub.publish(Float32(data=float(rail_v)))
     self._soc_pub.publish(Float32(data=float(soc_a)))
+    self._rail_pub.publish(Float32(data=float(rail_v)))
     self._load_pub.publish(Float32(data=float(load_a)))
     return True
 

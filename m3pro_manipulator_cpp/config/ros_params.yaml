@@ -42,7 +42,7 @@ m3pro_power_monitor:
     rail_internal_resistance_ohm: 0.14
     baseline_tracking_alpha: 0.03
     baseline_freeze_delta_v: 0.018
-    baseline_max_freeze_sec: 2.0
+    baseline_max_freeze_sec: 0.9
     load_ema_alpha: 0.35
     rail_voltage_topic: "/m3pro/rail_voltage_v"
     soc_current_topic: "/m3pro/soc_current_a"

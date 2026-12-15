@@ -15,6 +15,7 @@ void CompliantGripperController::on_direct_load_amps(
     const double amps, const uint64_t now_ns, const CompliantGripperParams& p) noexcept {
   if (!std::isfinite(amps)) return;
   const double clean = std::max(0.0, amps);
+  direct_raw_a_ = clean;
   const uint64_t stale_ns = static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
   if (last_direct_ns_ == 0 || now_ns < last_direct_ns_ || (now_ns - last_direct_ns_) > stale_ns) {
     direct_load_a_ = clean;
@@ -36,6 +37,7 @@ void CompliantGripperController::on_rail_power(
   const uint64_t stale_ns = static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
   if (has_rail_ref_) {
     const double inst_a = std::max(0.0, (rail_ref_v_ - latest_comp_v_) / p.rail_internal_resistance_ohm);
+    sag_raw_a_ = inst_a;
     if (!has_sag_ema_ || now_ns < last_rail_ns_ || (now_ns - last_rail_ns_) > stale_ns) {
       sag_load_a_ = inst_a;
       has_sag_ema_ = true;
@@ -49,20 +51,25 @@ void CompliantGripperController::on_rail_power(
 
 double CompliantGripperController::active_load_amps(
     const uint64_t now_ns, const CompliantGripperParams& p,
-    uint64_t& sample_token_out, bool& fresh_out) const noexcept {
+    uint64_t& sample_token_out, double& raw_load_out, bool& fresh_out) const noexcept {
   const uint64_t stale_ns = static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
   const bool direct_ok = (last_direct_ns_ > 0 && now_ns >= last_direct_ns_ && (now_ns - last_direct_ns_) <= stale_ns);
   const bool sag_ok = (has_rail_ref_ && last_rail_ns_ > 0 && now_ns >= last_rail_ns_ && (now_ns - last_rail_ns_) <= stale_ns);
   fresh_out = direct_ok || sag_ok;
   if (!fresh_out) {
     sample_token_out = 0;
+    raw_load_out = 0.0;
     return 0.0;
   }
-  if (direct_ok && (!sag_ok || direct_load_a_ >= sag_load_a_)) {
+  const double net_direct_ema = std::max(0.0, direct_load_a_ - direct_tare_a_);
+  const double net_direct_raw = std::max(0.0, direct_raw_a_ - direct_tare_a_);
+  if (direct_ok && (!sag_ok || net_direct_ema >= sag_load_a_)) {
     sample_token_out = (direct_sample_seq_ << 1U) | 1ULL;
-    return direct_load_a_;
+    raw_load_out = net_direct_raw;
+    return net_direct_ema;
   }
   sample_token_out = (rail_sample_seq_ << 1U);
+  raw_load_out = sag_raw_a_;
   return sag_load_a_;
 }
 
@@ -94,13 +101,15 @@ void CompliantGripperController::begin(
   max_target_deg_ = std::max(
       pre_close_deg_,
       std::clamp(contact_deg_ + p.max_compliance_squeeze_deg,
-                 cal.gripper.min_close_deg, cal.gripper.max_close_deg));
+                 cal.gripper.open_deg, cal.gripper.max_close_deg));
   phase_enter_ns_ = now_ns;
   last_step_ns_ = now_ns;
   pre_close_sent_ = false;
   has_rail_ref_ = false;
   has_sag_ema_ = false;
+  direct_tare_a_ = 0.0;
   sag_load_a_ = 0.0;
+  sag_raw_a_ = 0.0;
   last_load_a_ = 0.0;
   confirm_count_ = 0;
   last_confirm_token_ = 0;
@@ -142,9 +151,16 @@ GripStepAction CompliantGripperController::step(
         return GripStepAction::kCommandGripper;
       }
       if (static_cast<int64_t>(elapsed_ms) >= (p.pre_close_time_ms + p.step_settle_ms)) {
+        constexpr double kMaxTareStallFrac = 0.5;
+        const uint64_t stale_ns =
+            static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
+        const bool direct_fresh =
+            (last_direct_ns_ > 0 && now_ns >= last_direct_ns_ && (now_ns - last_direct_ns_) <= stale_ns);
+        direct_tare_a_ =
+            direct_fresh ? std::clamp(direct_load_a_, 0.0, kMaxTareStallFrac * p.max_stall_current_a) : 0.0;
         rail_ref_v_ = latest_comp_v_;
         has_rail_ref_ = (last_rail_ns_ > 0);
-        has_sag_ema_ = false; sag_load_a_ = 0.0; confirm_count_ = 0; last_confirm_token_ = 0;
+        has_sag_ema_ = false; sag_load_a_ = 0.0; sag_raw_a_ = 0.0; confirm_count_ = 0; last_confirm_token_ = 0;
         last_step_ns_ = now_ns;
         phase_ = Phase::kStepping;
       }
@@ -152,9 +168,10 @@ GripStepAction CompliantGripperController::step(
     case Phase::kStepping: {
       bool fresh = false;
       uint64_t token = 0;
-      const double load_a = active_load_amps(now_ns, p, token, fresh);
+      double raw_load = 0.0;
+      const double load_a = active_load_amps(now_ns, p, token, raw_load, fresh);
       last_load_a_ = fresh ? load_a : 0.0;
-      if (fresh && load_a >= p.max_stall_current_a) {
+      if (fresh && std::max(load_a, raw_load) >= p.max_stall_current_a) {
         return apply_relief_stop(now_ns, p, p.stall_backoff_deg, GripCloseStopReason::kStallBackoff,
                                  target_grip_deg_out, move_time_ms_out);
       }

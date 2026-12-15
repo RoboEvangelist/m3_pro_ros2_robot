@@ -151,7 +151,7 @@ double M3ProKinematics::width_to_contact_deg(const double width_m) const noexcep
   }
   const double frac = 1.0 - std::clamp(width_m / calib_.gripper.max_aperture_m, 0.0, 1.0);
   const double deg =
-      calib_.gripper.min_deg + frac * (calib_.gripper.max_deg - calib_.gripper.min_deg);
+      calib_.gripper.open_deg + frac * (calib_.gripper.max_close_deg - calib_.gripper.open_deg);
   return std::clamp(deg, calib_.gripper.open_deg, calib_.gripper.max_close_deg);
 }
 
