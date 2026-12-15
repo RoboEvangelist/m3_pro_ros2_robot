@@ -13,15 +13,27 @@ os.environ["ROS_DOMAIN_ID"] = "97"
 
 import rclpy
 from geometry_msgs.msg import PoseStamped
+from launch.actions import LogInfo
+from launch_ros.actions import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, Float64MultiArray, String
 
-SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "m3pro_ctl.py"
-SPEC = importlib.util.spec_from_file_location("m3pro_ctl", SCRIPT_PATH)
-assert SPEC is not None and SPEC.loader is not None
-m3pro_ctl = importlib.util.module_from_spec(SPEC)
-sys.modules["m3pro_ctl"] = m3pro_ctl
-SPEC.loader.exec_module(m3pro_ctl)
+PKG_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = PKG_ROOT / "scripts" / "m3pro_ctl.py"
+LAUNCH_PATH = PKG_ROOT / "launch" / "m3pro_workstation.launch.py"
+
+
+def _load_mod(name: str, path: Path):
+  spec = importlib.util.spec_from_file_location(name, path)
+  assert spec is not None and spec.loader is not None
+  mod = importlib.util.module_from_spec(spec)
+  sys.modules[name] = mod
+  spec.loader.exec_module(mod)
+  return mod
+
+
+m3pro_ctl = _load_mod("m3pro_ctl", SCRIPT_PATH)
+m3pro_launch = _load_mod("m3pro_workstation_launch", LAUNCH_PATH)
 
 
 class TestM3ProCtl(unittest.TestCase):
@@ -95,6 +107,29 @@ class TestM3ProCtl(unittest.TestCase):
     self.assertEqual(rc_ab, 0)
     if not rclpy.ok():
       rclpy.init()
+
+  def test_launch_skips_already_running_nodes(self) -> None:
+    self.assertIsInstance(m3pro_launch._query_running_nodes(), set)
+
+    all_new = m3pro_launch.select_nodes_to_launch(str(PKG_ROOT), "true", "any", running_nodes=set())
+    nodes_all = [a for a in all_new if isinstance(a, Node)]
+    self.assertEqual([n._Node__node_name for n in nodes_all], [
+        "m3pro_robot_state_publisher", "m3pro_arm_feedback_node", "m3pro_block_grasp_node"])
+
+    partial = m3pro_launch.select_nodes_to_launch(
+        str(PKG_ROOT), "true", "any",
+        running_nodes={"/robot_state_publisher", "/m3pro_arm_feedback_node"})
+    nodes_part = [a for a in partial if isinstance(a, Node)]
+    logs_part = [a for a in partial if isinstance(a, LogInfo)]
+    self.assertEqual([n._Node__node_name for n in nodes_part], ["m3pro_block_grasp_node"])
+    self.assertEqual(len(logs_part), 2)
+
+    all_busy = m3pro_launch.select_nodes_to_launch(
+        str(PKG_ROOT), "true", "any",
+        running_nodes={"/m3pro_robot_state_publisher", "/m3pro_arm_feedback_node",
+                       "/m3pro_block_grasp_node"})
+    self.assertEqual([a for a in all_busy if isinstance(a, Node)], [])
+    self.assertEqual(len([a for a in all_busy if isinstance(a, LogInfo)]), 3)
 
 
 if __name__ == "__main__":
