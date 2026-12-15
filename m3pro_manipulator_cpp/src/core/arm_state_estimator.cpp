@@ -10,11 +10,14 @@ namespace {
 
 constexpr uint64_t compute_move_ns(
     const double delta_deg, const int16_t cmd_time_ms, const double slew_deg_s) noexcept {
-  if (delta_deg <= 0.25) {
+  constexpr double kDeadbandDeltaDeg = 0.25;
+  constexpr double kMinCmdDurationMs = 50.0;
+  if (delta_deg <= kDeadbandDeltaDeg) {
     return 0ULL;
   }
-  const double cmd_ms = std::max(50.0, static_cast<double>(cmd_time_ms));
-  return static_cast<uint64_t>(std::max(cmd_ms, (delta_deg / slew_deg_s) * 1000.0) * 1e6);
+  const double cmd_ms = std::max(kMinCmdDurationMs, static_cast<double>(cmd_time_ms));
+  return static_cast<uint64_t>(std::max(cmd_ms, (delta_deg / slew_deg_s) * kSecToMs) *
+                               static_cast<double>(kMsToNs));
 }
 
 void eval_scalar_axis(
@@ -60,26 +63,29 @@ void ArmStateEstimator::init(
 void ArmStateEstimator::advance_internal(
     const uint64_t now_ns, JointArray5& cur_kin, double& cur_grip,
     JointArray5& vel_deg_s, bool& arm_moving, bool& grip_moving) const noexcept {
+  constexpr double kHwArmMovingTolDeg = 1.5;
+  constexpr double kHwGripperMovingTolDeg = 2.0;
   vel_deg_s.fill(0.0);
-  constexpr uint64_t kHwStaleNs = 1'000'000'000ULL;
+  // Prefer fresh closed-loop hardware servo feedback; fall back to slew model if >1 s stale.
+  constexpr uint64_t kHwStaleNs = kSecToNs;
   if (has_hw_readback_ && now_ns >= hw_readback_ns_ && (now_ns - hw_readback_ns_) <= kHwStaleNs) {
     cur_kin = hw_kin_deg_;
     cur_grip = hw_gripper_deg_;
     arm_moving = false;
     for (std::size_t i = 0; i < kNumArmJoints; ++i) {
-      arm_moving = arm_moving || (std::fabs(target_kin_deg_[i] - cur_kin[i]) > 1.5);
+      arm_moving = arm_moving || (std::fabs(target_kin_deg_[i] - cur_kin[i]) > kHwArmMovingTolDeg);
     }
-    grip_moving = (std::fabs(target_gripper_deg_ - cur_grip) > 2.0);
+    grip_moving = (std::fabs(target_gripper_deg_ - cur_grip) > kHwGripperMovingTolDeg);
     return;
   }
 
   const uint64_t settle_ns =
       static_cast<uint64_t>(std::max<int64_t>(0, kin_->calibration().arm.settle_margin_ms)) *
-      1'000'000ULL;
+      kMsToNs;
   arm_moving = false;
   const bool in_ramp =
       (move_duration_ns_ > 0 && now_ns > move_start_ns_ && (now_ns - move_start_ns_) < move_duration_ns_);
-  const double dur_s = in_ramp ? (static_cast<double>(move_duration_ns_) * 1e-9) : 1.0;
+  const double dur_s = in_ramp ? (static_cast<double>(move_duration_ns_) * kNsToSec) : 1.0;
 
   for (std::size_t i = 0; i < kNumArmJoints; ++i) {
     bool j_moving = false;
@@ -105,7 +111,7 @@ void ArmStateEstimator::on_arm6_wire_command(
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
   const JointArray5 next_kin = wire_to_kin_deg(wire);
-  const double next_grip = static_cast<double>(wire.joints_deg[5]);
+  const double next_grip = static_cast<double>(wire.joints_deg[kGripperWireIndex]);
   double max_arm_delta = 0.0;
   for (std::size_t i = 0; i < kNumArmJoints; ++i) {
     max_arm_delta = std::max(max_arm_delta, std::fabs(next_kin[i] - cur_kin[i]));
@@ -124,7 +130,7 @@ void ArmStateEstimator::on_arm6_wire_command(
 
 void ArmStateEstimator::on_single_servo_wire_command(
     const SingleServoWireCommand& cmd, const uint64_t now_ns) noexcept {
-  if (kin_ == nullptr || !kin_->initialized() || cmd.id < 1 || cmd.id > kNumWireServos) {
+  if (kin_ == nullptr || !kin_->initialized() || cmd.id < kMinServoId || cmd.id > kNumWireServos) {
     return;
   }
   JointArray5 cur_kin{}, vel{};
@@ -133,19 +139,20 @@ void ArmStateEstimator::on_single_servo_wire_command(
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
   const double slew = kin_->calibration().arm.max_slew_deg_per_sec;
-  if (cmd.id == 6) {
+  if (cmd.id == kGripperServoId) {
     const double next_grip = static_cast<double>(cmd.joint_deg);
     start_gripper_deg_ = cur_grip;
     target_gripper_deg_ = next_grip;
     grip_start_ns_ = now_ns;
     grip_duration_ns_ = compute_move_ns(std::fabs(next_grip - cur_grip), cmd.time_ms, slew);
-    last_wire_.joints_deg[5] = cmd.joint_deg;
+    last_wire_.joints_deg[kGripperWireIndex] = cmd.joint_deg;
     last_wire_.time_ms = cmd.time_ms;
     return;
   }
-  const std::size_t idx = static_cast<std::size_t>(cmd.id - 1);
-  const double next_val =
-      (idx == 0) ? (180.0 - static_cast<double>(cmd.joint_deg)) : static_cast<double>(cmd.joint_deg);
+  const std::size_t idx = static_cast<std::size_t>(cmd.id - kMinServoId);
+  // Servo ID 1 (idx 0) uses mirrored wire angles (180 - deg) in hardware.
+  const double next_val = (idx == 0) ? (kHalfTurnDeg - static_cast<double>(cmd.joint_deg))
+                                     : static_cast<double>(cmd.joint_deg);
   start_kin_deg_ = cur_kin;
   target_kin_deg_ = cur_kin;
   target_kin_deg_[idx] = next_val;
@@ -169,7 +176,7 @@ bool ArmStateEstimator::snapshot(const uint64_t now_ns, ArmConfigurationSnapshot
     return false;
   }
   JointArray5 cur_kin{}, vel{};
-  double cur_grip = 30.0;
+  double cur_grip = kDefaultGripperOpenWireDeg;
   bool arm_m = false, grip_m = false;
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
