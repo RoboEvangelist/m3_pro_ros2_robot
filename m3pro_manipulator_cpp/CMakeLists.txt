@@ -36,6 +36,8 @@ add_library(m3pro_core STATIC
   src/core/arm_state_estimator.cpp
   src/core/hsv_detector.cpp
   src/core/perception_3d.cpp
+  src/core/pointcloud_detector.cpp
+  src/core/pointcloud_cluster.cpp
   src/core/jaw_verifier.cpp
   src/core/grasp_controller.cpp
   src/core/grasp_approach.cpp
