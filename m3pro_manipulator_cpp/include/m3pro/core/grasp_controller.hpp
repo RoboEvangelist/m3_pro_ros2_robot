@@ -43,6 +43,7 @@ enum class GraspSupervisorState : uint8_t {
   kPlaceDescend,
   kPlaceRelease,
   kReturnHome,
+  kLowerAbandon,
   kReleaseAbandon,
   kReleaseRetract,
   kAbandoned,
@@ -80,6 +81,8 @@ constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexc
       return "PLACE_RELEASE";
     case GraspSupervisorState::kReturnHome:
       return "RETURN_HOME";
+    case GraspSupervisorState::kLowerAbandon:
+      return "LOWER_ABANDON";
     case GraspSupervisorState::kReleaseAbandon:
       return "RELEASE_ABANDON";
     case GraspSupervisorState::kReleaseRetract:

@@ -153,6 +153,7 @@ pointcloud:
 compliant_gripper:
   # Admittance + virtual-spring compliant gripper closing using live current/rail-sag sensing.
   enabled: true
+  require_fresh_telemetry: false
   pre_contact_clearance_deg: 6.0
   max_compliance_squeeze_deg: 22.0
   nominal_step_deg: 3.0

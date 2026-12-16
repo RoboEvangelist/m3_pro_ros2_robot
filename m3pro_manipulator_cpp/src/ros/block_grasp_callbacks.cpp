@@ -28,6 +28,12 @@ bool BlockGraspNode::build_depth_view(m3pro::core::DepthImageView& view) const n
 bool BlockGraspNode::build_pointcloud_view(
     const sensor_msgs::msg::PointCloud2& msg, m3pro::core::PointCloud2View& view) const noexcept {
   view = m3pro::core::PointCloud2View{};
+  if (!msg.header.frame_id.empty() &&
+      !m3pro::core::contains_ascii_icase(msg.header.frame_id, "optical") &&
+      !m3pro::core::contains_ascii_icase(msg.header.frame_id, "camera") &&
+      !m3pro::core::contains_ascii_icase(msg.header.frame_id, "dcw2")) {
+    return false;
+  }
   const uint32_t row_step = (msg.row_step > 0U) ? msg.row_step : (msg.width * msg.point_step);
   if (msg.width == 0U || msg.height == 0U ||
       msg.data.size() < static_cast<std::size_t>(msg.height) * row_step) {
@@ -70,9 +76,21 @@ bool BlockGraspNode::select_best_cluster(
   int best_gated_idx = -1;
   double best_free_score = 1e9;
   int best_free_idx = -1;
+  double best_wide_score = 1e9;
+  int best_wide_idx = -1;
   for (std::size_t i = 0; i < cands.size(); ++i) {
     const auto& c = cands[i];
-    if (!c.valid || c.width_m > cal.gripper.max_aperture_m) {
+    if (!c.valid) {
+      continue;
+    }
+    const double min_dim = (c.length_m > 0.0) ? std::min(c.width_m, c.length_m) : c.width_m;
+    const double free_score =
+        std::hypot(c.centroid_base.x() - cal.workspace.sweet_spot_x_m, c.centroid_base.y());
+    if (min_dim > cal.gripper.max_graspable_width_m) {
+      if (free_score < best_wide_score) {
+        best_wide_score = free_score;
+        best_wide_idx = static_cast<int>(i);
+      }
       continue;
     }
     if (track_active) {
@@ -82,8 +100,6 @@ bool BlockGraspNode::select_best_cluster(
         best_gated_idx = static_cast<int>(i);
       }
     }
-    const double free_score =
-        std::hypot(c.centroid_base.x() - cal.workspace.sweet_spot_x_m, c.centroid_base.y());
     if (free_score < best_free_score) {
       best_free_score = free_score;
       best_free_idx = static_cast<int>(i);
@@ -95,6 +111,10 @@ bool BlockGraspNode::select_best_cluster(
   }
   if (!track_active && best_free_idx >= 0) {
     out = cands[static_cast<std::size_t>(best_free_idx)];
+    return true;
+  }
+  if (!track_active && best_wide_idx >= 0) {
+    out = cands[static_cast<std::size_t>(best_wide_idx)];
     return true;
   }
   return false;
@@ -178,22 +198,33 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
       labels = detector_->last_component_labels();
       const auto& cal = kin_->calibration();
       double best_score_m = 1e9;
+      double wide_score_m = 1e9;
       m3pro::core::BlockMeasurement3D cand{};
+      m3pro::core::BlockMeasurement3D cand_wide{};
       for (std::size_t i = 0; i < det_buf_.size(); ++i) {
         if (!pose_estimator_->estimate_block_pose(
                 det_buf_[i], labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_,
                 t_start, supervisor_->trace_id(), cand)) {
           continue;
         }
-        if (cand.width_m > cal.gripper.max_aperture_m) {
-          continue;
-        }
+        const double min_dim =
+            (cand.length_m > 0.0) ? std::min(cand.width_m, cand.length_m) : cand.width_m;
         const double score_m = std::hypot(
             cand.centroid_base.x() - cal.workspace.sweet_spot_x_m, cand.centroid_base.y());
+        if (min_dim > cal.gripper.max_graspable_width_m) {
+          if (score_m < wide_score_m) {
+            wide_score_m = score_m;
+            cand_wide = cand;
+          }
+          continue;
+        }
         if (score_m < best_score_m) {
           best_score_m = score_m;
           latest_meas_ = cand;
         }
+      }
+      if (!latest_meas_.valid && cand_wide.valid) {
+        latest_meas_ = cand_wide;
       }
       if (latest_meas_.valid) {
         publish_block_measurement(latest_meas_);

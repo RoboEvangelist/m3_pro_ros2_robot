@@ -47,6 +47,7 @@ enum class StatusCode : uint8_t {
   kSelfCollision,
   kStallAbandon,
   kObjectTooWide,
+  kTelemetryStale,
 };
 
 constexpr std::string_view status_code_name(const StatusCode code) noexcept {
@@ -83,6 +84,8 @@ constexpr std::string_view status_code_name(const StatusCode code) noexcept {
       return "STALL_ABANDON";
     case StatusCode::kObjectTooWide:
       return "OBJECT_TOO_WIDE";
+    case StatusCode::kTelemetryStale:
+      return "TELEMETRY_STALE";
   }
   return "UNKNOWN";
 }

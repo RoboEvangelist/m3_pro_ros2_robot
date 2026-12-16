@@ -155,6 +155,7 @@ struct DetectorParams {
 
 struct CompliantGripperParams {
   bool enabled{true};
+  bool require_fresh_telemetry{false};
   // Degrees outside geometric object surface where fast pre-close switches to slow stepping.
   double pre_contact_clearance_deg{6.0};
   // Virtual-spring compliance cap: max squeeze degrees past surface contact (F_max / k_jaw).

@@ -138,12 +138,14 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
   GraspSupervisor sup_v;
   sup_v.init(kin_v, ik_v, guard, arm_sink, base_sink, tracer, metrics, cfg);
   sup_v.start_grasp(ColorId::kGreen, now_ns);
-  for (int step = 0; step < 300 && sup_v.state() != GraspSupervisorState::kFailed; ++step) {
+  for (int step = 0; step < 450 && sup_v.state() != GraspSupervisorState::kFailed &&
+                     sup_v.state() != GraspSupervisorState::kAbandoned; ++step) {
     now_ns += 50'000'000ULL;
     ASSERT_TRUE(est->snapshot(now_ns, snap));
     const auto meas = make_block(Eigen::Vector3d(0.20, 0.02, 0.03), 0.1, now_ns);
     sup_v.tick(now_ns, snap, &meas, false);
   }
+  EXPECT_EQ(sup_v.state(), GraspSupervisorState::kAbandoned);
   EXPECT_EQ(sup_v.last_error(), StatusCode::kVerifyFailed);
 
   arm_sink->commands.clear();

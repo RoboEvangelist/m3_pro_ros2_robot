@@ -120,6 +120,7 @@ void CompliantGripperController::begin(
   confirm_count_ = 0;
   last_confirm_token_ = 0;
   stop_reason_ = GripCloseStopReason::kNone;
+  telemetry_armed_ = p.require_fresh_telemetry;
   current_deg_ = p.enabled ? pre_close_deg_ : fallback_deg_;
   hold_deg_ = current_deg_;
   phase_ = p.enabled ? Phase::kPreClose : Phase::kFallbackWait;
@@ -162,10 +163,13 @@ GripStepAction CompliantGripperController::step(
             static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
         const bool direct_fresh =
             (last_direct_ns_ > 0 && now_ns >= last_direct_ns_ && (now_ns - last_direct_ns_) <= stale_ns);
+        const bool rail_fresh =
+            (last_rail_ns_ > 0 && now_ns >= last_rail_ns_ && (now_ns - last_rail_ns_) <= stale_ns);
         direct_tare_a_ =
             direct_fresh ? std::clamp(direct_load_a_, 0.0, kMaxTareStallFrac * p.max_stall_current_a) : 0.0;
         rail_ref_v_ = latest_comp_v_;
-        has_rail_ref_ = (last_rail_ns_ > 0);
+        has_rail_ref_ = rail_fresh;
+        telemetry_armed_ = p.require_fresh_telemetry || direct_fresh || rail_fresh;
         has_sag_ema_ = false; sag_load_a_ = 0.0; sag_raw_a_ = 0.0; confirm_count_ = 0; last_confirm_token_ = 0;
         last_step_ns_ = now_ns;
         phase_ = Phase::kStepping;
@@ -177,6 +181,12 @@ GripStepAction CompliantGripperController::step(
       double raw_load = 0.0;
       const double load_a = active_load_amps(now_ns, p, token, raw_load, fresh);
       last_load_a_ = fresh ? load_a : 0.0;
+      if (fresh) {
+        telemetry_armed_ = true;
+      } else if (telemetry_armed_) {
+        return apply_relief_stop(now_ns, p, p.stall_backoff_deg, GripCloseStopReason::kTelemetryStale,
+                                 target_grip_deg_out, move_time_ms_out);
+      }
       if (fresh && std::max(load_a, raw_load) >= p.max_stall_current_a) {
         return apply_relief_stop(now_ns, p, p.stall_backoff_deg, GripCloseStopReason::kStallBackoff,
                                  target_grip_deg_out, move_time_ms_out);

@@ -15,6 +15,7 @@ enum class GripCloseStopReason : uint8_t {
   kSpringCap,
   kTargetEffort,
   kStallBackoff,
+  kTelemetryStale,
 };
 
 constexpr std::string_view grip_stop_reason_name(const GripCloseStopReason r) noexcept {
@@ -29,6 +30,8 @@ constexpr std::string_view grip_stop_reason_name(const GripCloseStopReason r) no
       return "TARGET_EFFORT";
     case GripCloseStopReason::kStallBackoff:
       return "STALL_BACKOFF";
+    case GripCloseStopReason::kTelemetryStale:
+      return "TELEMETRY_STALE";
   }
   return "UNKNOWN";
 }
@@ -117,6 +120,7 @@ class CompliantGripperController {
   uint64_t rail_sample_seq_{0};
   bool has_rail_ref_{false};
   bool has_sag_ema_{false};
+  bool telemetry_armed_{false};
 
   double last_load_a_{0.0};
   uint32_t confirm_count_{0};

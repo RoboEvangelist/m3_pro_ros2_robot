@@ -260,6 +260,19 @@ void GraspSupervisor::tick_settle_remeasure(
   }
 }
 
+void GraspSupervisor::on_load_current_amps(const double amps, const uint64_t now_ns) noexcept {
+  if (kin_ != nullptr && kin_->initialized()) {
+    compliant_gripper_.on_direct_load_amps(amps, now_ns, kin_->calibration().compliant_gripper);
+  }
+}
+
+void GraspSupervisor::on_rail_power_sample(
+    const double rail_v, const double soc_a, const uint64_t now_ns) noexcept {
+  if (kin_ != nullptr && kin_->initialized()) {
+    compliant_gripper_.on_rail_power(rail_v, soc_a, now_ns, kin_->calibration().compliant_gripper);
+  }
+}
+
 void GraspSupervisor::restore_init_if_observing() noexcept {
   if (cfg_.dry_run || !approach_observe_sent_ ||
       (state_ != GraspSupervisorState::kAcquireTarget &&
@@ -285,6 +298,12 @@ void GraspSupervisor::tick_release_abandon(
     const uint64_t now_ns, const uint64_t state_elapsed_ms,
     const ArmConfigurationSnapshot& arm_snapshot) noexcept {
   const CalibrationConfig& calib = kin_->calibration();
+  if (state_ == GraspSupervisorState::kLowerAbandon) {
+    step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, grasp_ik_.kin_deg,
+                   active_grip_hold_deg_, calib.arm.move_time_ms,
+                   StageId::kLowerAbandon, GraspSupervisorState::kReleaseAbandon);
+    return;
+  }
   if (state_ == GraspSupervisorState::kReleaseAbandon) {
     step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, grasp_ik_.kin_deg,
                    calib.gripper.open_deg, calib.arm.gripper_time_ms,

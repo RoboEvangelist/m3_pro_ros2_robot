@@ -214,6 +214,7 @@ void load_compliant_gripper(const YAML::Node& root, CalibrationConfig& cfg) {
     return;
   }
   read_opt(cg, "enabled", cfg.compliant_gripper.enabled);
+  read_opt(cg, "require_fresh_telemetry", cfg.compliant_gripper.require_fresh_telemetry);
   read_doubles(cg, {
       {"pre_contact_clearance_deg", &cfg.compliant_gripper.pre_contact_clearance_deg},
       {"max_compliance_squeeze_deg", &cfg.compliant_gripper.max_compliance_squeeze_deg},

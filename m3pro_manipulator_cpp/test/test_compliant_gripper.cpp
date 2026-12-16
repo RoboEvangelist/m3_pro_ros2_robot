@@ -165,6 +165,7 @@ TEST(CompliantGripperTest, StopReasonNamesAndEmptyAirRippleRejection) {
   EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kSpringCap), "SPRING_CAP");
   EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kTargetEffort), "TARGET_EFFORT");
   EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kStallBackoff), "STALL_BACKOFF");
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kTelemetryStale), "TELEMETRY_STALE");
   EXPECT_EQ(grip_stop_reason_name(static_cast<GripCloseStopReason>(99)), "UNKNOWN");
 
   std::shared_ptr<M3ProKinematics> kin;
@@ -183,4 +184,20 @@ TEST(CompliantGripperTest, StopReasonNamesAndEmptyAirRippleRejection) {
     }
   }
   EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kSpringCap);
+}
+
+TEST(CompliantGripperTest, StaleTelemetryMidCloseStopsAndBacksOff) {
+  std::shared_ptr<M3ProKinematics> kin;
+  const CalibrationConfig cal = load_cfg(kin);
+  CompliantGripperController ctrl;
+  uint64_t t_ns = 2'000'000'000ULL;
+  ctrl.begin(*kin, 0.035, 144.0, t_ns);
+  double cmd_deg = 0.0;
+  int16_t cmd_ms = 0;
+  for (int i = 0; i < 40; ++i) {
+    t_ns += 150 * kMsToNs;
+    if (i < 3) ctrl.on_direct_load_amps(0.04, t_ns, cal.compliant_gripper);
+    if (ctrl.step(t_ns, false, *kin, cmd_deg, cmd_ms) == GripStepAction::kFinished) break;
+  }
+  EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kTelemetryStale);
 }
