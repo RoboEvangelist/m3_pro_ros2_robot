@@ -120,7 +120,8 @@ class RobotBringupNode(Node):
         pwr_src, yolo_src).encode("utf-8")
     bootstrap = "import sys; n=int(sys.stdin.buffer.readline()); exec(sys.stdin.buffer.read(n).decode('utf-8'))"
     self._ssh_proc = subprocess.Popen(
-        ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh, "python3", "-u", "-c", bootstrap],
+        ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh,
+         f"python3 -u -c {shlex.quote(bootstrap)}"],
         stdin=subprocess.PIPE, start_new_session=True)
     assert self._ssh_proc.stdin is not None
     self._ssh_proc.stdin.write(f"{len(script_bytes)}\n".encode("ascii") + script_bytes)
