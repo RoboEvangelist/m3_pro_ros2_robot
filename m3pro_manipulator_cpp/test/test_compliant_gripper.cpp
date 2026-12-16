@@ -158,3 +158,29 @@ TEST(CompliantGripperTest, CompensatedRailVoltageSagIsolatesServoCurrentFromSocL
   EXPECT_EQ(sink->cmds.back().joints_deg[kGripperWireIndex],
             static_cast<int16_t>(std::lround(sup.active_grip_hold_deg())));
 }
+
+TEST(CompliantGripperTest, StopReasonNamesAndEmptyAirRippleRejection) {
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kNone), "NONE");
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kDisabledFallback), "FALLBACK");
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kSpringCap), "SPRING_CAP");
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kTargetEffort), "TARGET_EFFORT");
+  EXPECT_EQ(grip_stop_reason_name(GripCloseStopReason::kStallBackoff), "STALL_BACKOFF");
+  EXPECT_EQ(grip_stop_reason_name(static_cast<GripCloseStopReason>(99)), "UNKNOWN");
+
+  std::shared_ptr<M3ProKinematics> kin;
+  const CalibrationConfig cal = load_cfg(kin);
+  CompliantGripperController ctrl;
+  uint64_t t_ns = 1'000'000'000ULL;
+  ctrl.begin(*kin, 0.035, 144.0, t_ns);
+  double cmd_deg = 0.0;
+  int16_t cmd_ms = 0;
+  for (int i = 0; i < 120; ++i) {
+    t_ns += 50 * kMsToNs;
+    // Simulate 0.086 A empty-air INA3221 noise ripple (must NOT trip 0.105 A target_grip_current_a).
+    ctrl.on_direct_load_amps((i < 12) ? 0.0 : 0.086, t_ns, cal.compliant_gripper);
+    if (ctrl.step(t_ns, false, *kin, cmd_deg, cmd_ms) == GripStepAction::kFinished) {
+      break;
+    }
+  }
+  EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kSpringCap);
+}
