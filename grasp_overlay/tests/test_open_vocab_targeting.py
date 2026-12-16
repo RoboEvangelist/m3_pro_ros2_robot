@@ -10,6 +10,8 @@ Covers:
 """
 import unittest
 
+from grasp_overlay.adapters.detector_factory import available_detectors, create_object_detector
+from grasp_overlay.adapters.rtdetr_detector import RtDetrDetector
 from grasp_overlay.adapters.yoloworld_detector import YoloWorldDetector
 from grasp_overlay.core.bbox_targeting import PromptTargetCoordinator
 from grasp_overlay.core.models import BBox, Detection, Intent
@@ -194,6 +196,28 @@ class YoloWorldDetectorTests(unittest.TestCase):
         self.assertEqual(len(published), 2)
         coord.clear()
         self.assertIsNone(coord.target_label)
+
+    def test_rtdetr_adapter_and_detector_factory_swap(self):
+        class _ClsBox:
+            def __init__(self, xyxy, conf, cls_id):
+                self.xyxy, self.conf, self.cls = [xyxy], [conf], [cls_id]
+        class _Res:
+            names = {0: "cup", 1: "bottle"}
+            boxes = [_ClsBox([10, 20, 90, 120], 0.85, 0), _ClsBox([100, 20, 180, 120], 0.90, 1)]
+        class _Model:
+            def predict(self, _img): return [_Res()]
+
+        for name in ("color", "rtdetr", "yolo", "yoloworld"):
+            self.assertIn(name, available_detectors())
+        det = create_object_detector("rtdetr", min_confidence=0.30, model_factory=_Model)
+        self.assertIsInstance(det, RtDetrDetector)
+        cups = det.detect("frame", "red cup")
+        self.assertEqual(len(cups), 1)
+        self.assertEqual(cups[0].label, "cup")
+        with self.assertRaises(ValueError):
+            create_object_detector("unknown_backend")
+        with self.assertRaises(FileNotFoundError):
+            RtDetrDetector("/nonexistent/rtdetr.pt")
 
 
 if __name__ == "__main__":

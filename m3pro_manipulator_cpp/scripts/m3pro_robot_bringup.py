@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import shlex
 import signal
 import subprocess
@@ -146,8 +147,8 @@ class RobotBringupNode(Node):
     if not self._robot_ssh:
       self.get_logger().info("robot_ssh empty: assuming camera and robot drivers already running.")
       return
-    here = os.path.dirname(os.path.realpath(__file__))
-    read_s = lambda nm: open(os.path.join(here, nm), "r", encoding="utf-8").read()
+    here = Path(__file__).resolve().parent
+    read_s = lambda nm: (here / nm).read_text(encoding="utf-8")
     det_bundle = bundle_detector_2d_script(read_s("m3pro_detector_adapters.py"), read_s("m3pro_detector_2d_node.py"))
     script_bytes = build_remote_supervisor_script(
         self._domain_id, self._enable_yolo, self._weights, "",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import unittest
 
@@ -29,6 +30,8 @@ def _load_mod(name: str, path: str):
 
 
 YW = _load_mod("m3pro_yoloworld_node", os.path.join(SCRIPTS_DIR, "m3pro_yoloworld_node.py"))
+AD = _load_mod("m3pro_detector_adapters", os.path.join(SCRIPTS_DIR, "m3pro_detector_adapters.py"))
+CR = _load_mod("m3pro_cloud_relay", os.path.join(SCRIPTS_DIR, "m3pro_cloud_relay.py"))
 BR = _load_mod("m3pro_robot_bringup", os.path.join(SCRIPTS_DIR, "m3pro_robot_bringup.py"))
 AL = _load_mod("m3pro_auto_launch", os.path.join(LAUNCH_DIR, "m3pro_autonomous_grasp.launch.py"))
 
@@ -140,6 +143,66 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
         running_nodes={"/m3pro_robot_bringup", "/m3pro_arm_feedback_node"})
     self.assertEqual([type(a).__name__ for a in actions_dedup].count("Node"), 2)
     self.assertEqual([type(a).__name__ for a in actions_dedup].count("LogInfo"), 2)
+
+  def test_detector_2d_factory_rtdetr_yolo_hsv_and_cloud_relay(self) -> None:
+    avail = AD.Detector2DFactory.available_backends()
+    for b in ("hsv", "rtdetr", "yolo", "yoloworld"):
+      self.assertIn(b, avail)
+    with self.assertRaises(ValueError):
+      AD.Detector2DFactory.create("unknown_model")
+
+    class _FakeBoxes:
+      xyxy = np.array([[100, 120, 180, 220], [300, 100, 380, 200]], dtype=np.float32)
+      conf = np.array([0.82, 0.91], dtype=np.float32)
+      cls = np.array([0, 1], dtype=np.float32)
+      def __len__(self): return 2
+
+    class _FakeRes:
+      boxes = _FakeBoxes()
+      names = {0: "cup", 1: "bottle"}
+
+    class _FakeModel:
+      def __init__(self): self.calls = 0
+      def set_classes(self, _c): pass
+      def predict(self, _img, **_kw):
+        self.calls += 1
+        return [_FakeRes()]
+
+    rtdetr = AD.Detector2DFactory.create("rtdetr", model_factory=_FakeModel)
+    rtdetr.warmup()
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    cup_dets = rtdetr.detect(frame, ["red cup"], 0.2)
+    self.assertEqual(len(cup_dets), 1)
+    self.assertEqual(cup_dets[0].label, "cup")
+
+    yolo = AD.Detector2DFactory.create("yolo", model_factory=_FakeModel)
+    self.assertEqual(len(yolo.detect(frame, ["bottle"], 0.2)), 1)
+
+    hsv = AD.Detector2DFactory.create("hsv")
+    frame[80:160, 100:180] = (15, 15, 230)
+    hsv_dets = hsv.detect(frame, ["red cylinder"], 0.1)
+    self.assertEqual(len(hsv_dets), 1)
+    self.assertEqual(hsv.backend_name, "hsv")
+
+    # Cloud relay keeps finite workspace points and caps size cleanly.
+    pts = np.zeros((20, 4), dtype="<f4")
+    pts[:10, 2] = 0.45
+    pts[10:15, 2] = np.nan
+    pts[15:, 2] = 3.0
+    raw_out, n_out = CR.decimate_pointcloud_bytes(pts.tobytes(), 16, 0, 4, 8, stride=2, min_z=0.08, max_z=1.25)
+    self.assertEqual(n_out, 5)
+    self.assertEqual(len(raw_out), 80)
+
+    # In-memory bundle compiles cleanly without writing files to robot.
+    ad_src = (Path(SCRIPTS_DIR) / "m3pro_detector_adapters.py").read_text(encoding="utf-8")
+    nd_src = (Path(SCRIPTS_DIR) / "m3pro_detector_2d_node.py").read_text(encoding="utf-8")
+    bundled = BR.bundle_detector_2d_script(ad_src, nd_src)
+    compile(bundled, "<m3pro_detector_bundle>", "exec")
+    actions_remote = AL.select_autonomous_nodes(
+        PKG_DIR, "false", "any", "red cylinder", "user@host", "true", AL.DEFAULT_WEIGHTS, "true",
+        detector_backend="rtdetr", pointcloud_backend="euclidean_3d", use_remote_relay=True,
+        running_nodes=set())
+    self.assertEqual([type(a).__name__ for a in actions_remote].count("Node"), 4)
 
 
 if __name__ == "__main__":
