@@ -33,9 +33,6 @@ bool DepthPoseEstimator3D::estimate_block_pose(
   constexpr std::size_t kMinValidDepthSamples = 5;
   constexpr float kMinMadDepthGateM = 0.035f;
   constexpr float kMadSigmaMult = 3.0f;
-  constexpr std::size_t kTopZNum = 9;
-  constexpr std::size_t kTopZDen = 10;
-  constexpr double kInitProjBound = 1e9;
 
   out = BlockMeasurement3D{};
   if (kin_ == nullptr || !kin_->initialized() || !depth.valid() || !color_intr.valid()) {
@@ -140,92 +137,18 @@ bool DepthPoseEstimator3D::estimate_block_pose(
     }
   }
   const auto& active_pts = (fg_pts_base_.size() >= kMinValidDepthSamples) ? fg_pts_base_ : pts_base_;
-
-  Eigen::Vector3d mean_base = Eigen::Vector3d::Zero();
-  z_scratch_.clear();
-  for (std::size_t i = 0; i < active_pts.size(); ++i) {
-    mean_base += active_pts[i];
-    z_scratch_.try_push(active_pts[i].z());
-  }
-  const double inv_n = 1.0 / static_cast<double>(active_pts.size());
-  mean_base *= inv_n;
-  // Use 90th-percentile Z for top surface estimate to resist stray depth spikes.
-  const std::size_t p90 = (z_scratch_.size() * kTopZNum) / kTopZDen;
-  std::nth_element(z_scratch_.begin(), z_scratch_.begin() + p90, z_scratch_.end());
-  const double top_z = z_scratch_[p90];
-
-  double cov_xx = 0.0, cov_xy = 0.0, cov_yy = 0.0;
-  for (std::size_t i = 0; i < active_pts.size(); ++i) {
-    const double dx = active_pts[i].x() - mean_base.x();
-    const double dy = active_pts[i].y() - mean_base.y();
-    cov_xx += dx * dx;
-    cov_xy += dx * dy;
-    cov_yy += dy * dy;
-  }
-  // Analytic 2x2 PCA principal orientation modulo 180-deg rectangle symmetry.
-  const double yaw_rad =
-      wrap_angle_half_pi(0.5 * std::atan2(2.0 * cov_xy * inv_n, (cov_xx - cov_yy) * inv_n));
-  const double cu = std::cos(yaw_rad), su = std::sin(yaw_rad);
-
-  double min_maj = kInitProjBound, max_maj = -kInitProjBound;
-  double min_min = kInitProjBound, max_min = -kInitProjBound;
-  for (std::size_t i = 0; i < active_pts.size(); ++i) {
-    const double dx = active_pts[i].x() - mean_base.x();
-    const double dy = active_pts[i].y() - mean_base.y();
-    const double proj_maj = dx * cu + dy * su;
-    const double proj_min = -dx * su + dy * cu;
-    min_maj = std::min(min_maj, proj_maj);
-    max_maj = std::max(max_maj, proj_maj);
-    min_min = std::min(min_min, proj_min);
-    max_min = std::max(max_min, proj_min);
+  if (!summarize_cluster_3d(
+          *kin_, std::span<const Eigen::Vector3d>(active_pts.data(), active_pts.size()),
+          z_scratch_, out)) {
+    return false;
   }
 
-  const double len_pca = std::max(0.0, max_maj - min_maj);
-  const double wid_pca = std::max(0.0, max_min - min_min);
-  constexpr double kMinExtentEpsM = 1e-4;
-  const bool use_radial_left_right =
-      (len_pca <= calib.detector.isotropic_aspect_ratio_max * std::max(kMinExtentEpsM, wid_pca)) ||
-      (top_z > kMinExtentEpsM && len_pca <= calib.detector.upright_len_to_height_max * top_z);
-  double final_yaw_rad = yaw_rad;
-  double final_len_m = len_pca;
-  double final_wid_m = wid_pca;
-  if (use_radial_left_right) {
-    // Align object reference axis radially from arm1 so wrist roll j5 stays ~90 deg
-    // and parallel jaws close horizontally across the left and right sides of the cylinder.
-    const Eigen::Vector3d& arm1 = kin_->arm1_origin_base();
-    final_yaw_rad = wrap_angle_half_pi(
-        std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
-    const double cr = std::cos(final_yaw_rad), sr = std::sin(final_yaw_rad);
-    double r_min = kInitProjBound, r_max = -kInitProjBound;
-    double l_min = kInitProjBound, l_max = -kInitProjBound;
-    for (std::size_t i = 0; i < active_pts.size(); ++i) {
-      const double dx = active_pts[i].x() - mean_base.x();
-      const double dy = active_pts[i].y() - mean_base.y();
-      const double pr = dx * cr + dy * sr;
-      const double pl = -dx * sr + dy * cr;
-      r_min = std::min(r_min, pr);
-      r_max = std::max(r_max, pr);
-      l_min = std::min(l_min, pl);
-      l_max = std::max(l_max, pl);
-    }
-    final_len_m = std::max(0.0, r_max - r_min);
-    final_wid_m = std::max(0.0, l_max - l_min);
-  }
-
-  out.valid = true;
   out.color = det.color;
-  out.centroid_base = mean_base;
   out.centroid_cam = cam_sum / static_cast<double>(cam_count);
   out.euclidean_distance_m = out.centroid_cam.norm();
-  out.horizontal_range_m = std::hypot(mean_base.x(), mean_base.y());
-  out.yaw_base_rad = final_yaw_rad;
-  out.length_m = final_len_m;
-  out.width_m = final_wid_m;
-  out.top_z_base_m = top_z;
   out.confidence = det.confidence;
   out.u_px = static_cast<int>(std::lround(det.cx));
   out.v_px = static_cast<int>(std::lround(det.cy));
-  out.valid_depth_points = static_cast<uint32_t>(active_pts.size());
   out.stamp_ns = stamp_ns;
 
   if (metrics_ != nullptr) {
@@ -236,6 +159,95 @@ bool DepthPoseEstimator3D::estimate_block_pose(
         trace_id, 0, stamp_ns, StageId::kPcaPose, StatusCode::kOk,
         {out.centroid_base.x(), out.centroid_base.y(), out.centroid_base.z(), out.yaw_base_rad}});
   }
+  return true;
+}
+
+bool DepthPoseEstimator3D::summarize_cluster_3d(
+    const M3ProKinematics& kin,
+    const std::span<const Eigen::Vector3d> pts_base,
+    FixedVec<double, 2048>& z_scratch,
+    BlockMeasurement3D& out) noexcept {
+  constexpr std::size_t kTopZNum = 9;
+  constexpr std::size_t kTopZDen = 10;
+  constexpr double kInitProjBound = 1e9;
+  constexpr double kMinExtentEpsM = 1e-4;
+  if (pts_base.empty() || !kin.initialized()) {
+    return false;
+  }
+  const CalibrationConfig& calib = kin.calibration();
+  Eigen::Vector3d mean_base = Eigen::Vector3d::Zero();
+  z_scratch.clear();
+  for (std::size_t i = 0; i < pts_base.size(); ++i) {
+    mean_base += pts_base[i];
+    z_scratch.try_push(pts_base[i].z());
+  }
+  const double inv_n = 1.0 / static_cast<double>(pts_base.size());
+  mean_base *= inv_n;
+  // Use 90th-percentile Z for top surface estimate to resist stray depth spikes.
+  const std::size_t p90 = (z_scratch.size() * kTopZNum) / kTopZDen;
+  std::nth_element(z_scratch.begin(), z_scratch.begin() + p90, z_scratch.end());
+  const double top_z = z_scratch[p90];
+
+  double cov_xx = 0.0, cov_xy = 0.0, cov_yy = 0.0;
+  for (std::size_t i = 0; i < pts_base.size(); ++i) {
+    const double dx = pts_base[i].x() - mean_base.x();
+    const double dy = pts_base[i].y() - mean_base.y();
+    cov_xx += dx * dx;
+    cov_xy += dx * dy;
+    cov_yy += dy * dy;
+  }
+  // Analytic 2x2 PCA principal orientation modulo 180-deg rectangle symmetry.
+  const double yaw_rad =
+      wrap_angle_half_pi(0.5 * std::atan2(2.0 * cov_xy * inv_n, (cov_xx - cov_yy) * inv_n));
+  const double cu = std::cos(yaw_rad), su = std::sin(yaw_rad);
+  double min_maj = kInitProjBound, max_maj = -kInitProjBound;
+  double min_min = kInitProjBound, max_min = -kInitProjBound;
+  for (std::size_t i = 0; i < pts_base.size(); ++i) {
+    const double dx = pts_base[i].x() - mean_base.x();
+    const double dy = pts_base[i].y() - mean_base.y();
+    const double proj_maj = dx * cu + dy * su;
+    const double proj_min = -dx * su + dy * cu;
+    min_maj = std::min(min_maj, proj_maj);
+    max_maj = std::max(max_maj, proj_maj);
+    min_min = std::min(min_min, proj_min);
+    max_min = std::max(max_min, proj_min);
+  }
+
+  const double len_pca = std::max(0.0, max_maj - min_maj);
+  const double wid_pca = std::max(0.0, max_min - min_min);
+  const bool use_radial_left_right =
+      (len_pca <= calib.detector.isotropic_aspect_ratio_max * std::max(kMinExtentEpsM, wid_pca)) ||
+      (top_z > kMinExtentEpsM && len_pca <= calib.detector.upright_len_to_height_max * top_z);
+  double final_yaw_rad = yaw_rad;
+  double final_len_m = len_pca;
+  double final_wid_m = wid_pca;
+  if (use_radial_left_right) {
+    // Align wrist radially from arm1 so parallel jaws close left-and-right around cylinders.
+    const Eigen::Vector3d& arm1 = kin.arm1_origin_base();
+    final_yaw_rad = wrap_angle_half_pi(
+        std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
+    const double cr = std::cos(final_yaw_rad), sr = std::sin(final_yaw_rad);
+    double r_min = kInitProjBound, r_max = -kInitProjBound;
+    double l_min = kInitProjBound, l_max = -kInitProjBound;
+    for (std::size_t i = 0; i < pts_base.size(); ++i) {
+      const double dx = pts_base[i].x() - mean_base.x();
+      const double dy = pts_base[i].y() - mean_base.y();
+      const double pr = dx * cr + dy * sr;
+      const double pl = -dx * sr + dy * cr;
+      r_min = std::min(r_min, pr); r_max = std::max(r_max, pr);
+      l_min = std::min(l_min, pl); l_max = std::max(l_max, pl);
+    }
+    final_len_m = std::max(0.0, r_max - r_min);
+    final_wid_m = std::max(0.0, l_max - l_min);
+  }
+  out.valid = true;
+  out.centroid_base = mean_base;
+  out.horizontal_range_m = std::hypot(mean_base.x(), mean_base.y());
+  out.yaw_base_rad = final_yaw_rad;
+  out.length_m = final_len_m;
+  out.width_m = final_wid_m;
+  out.top_z_base_m = top_z;
+  out.valid_depth_points = static_cast<uint32_t>(pts_base.size());
   return true;
 }
 

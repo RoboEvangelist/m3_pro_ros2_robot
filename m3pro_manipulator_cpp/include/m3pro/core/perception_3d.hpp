@@ -23,6 +23,12 @@ class DepthPoseEstimator3D {
       std::shared_ptr<ITracer> tracer = nullptr,
       std::shared_ptr<PipelineMetrics> metrics = nullptr) noexcept;
 
+  static bool summarize_cluster_3d(
+      const M3ProKinematics& kin,
+      std::span<const Eigen::Vector3d> pts_base,
+      FixedVec<double, 2048>& z_scratch,
+      BlockMeasurement3D& out) noexcept;
+
   static bool map_color_to_depth_pixel(
       const double u_c,
       const double v_c,
