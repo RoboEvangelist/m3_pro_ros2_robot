@@ -27,6 +27,11 @@ enum class StageId : uint8_t {
   kCompliantGrip,
   kLift,
   kVerifyJaws,
+  kHoldLifted,
+  kPlacePregrasp,
+  kPlaceDescend,
+  kPlaceRelease,
+  kReturnHome,
   kSafetyReject,
   kDone,
   kAbort,
@@ -61,6 +66,16 @@ constexpr std::string_view stage_id_name(const StageId stage) noexcept {
       return "LIFT";
     case StageId::kVerifyJaws:
       return "VERIFY_JAWS";
+    case StageId::kHoldLifted:
+      return "HOLD_LIFTED";
+    case StageId::kPlacePregrasp:
+      return "PLACE_PREGRASP";
+    case StageId::kPlaceDescend:
+      return "PLACE_DESCEND";
+    case StageId::kPlaceRelease:
+      return "PLACE_RELEASE";
+    case StageId::kReturnHome:
+      return "RETURN_HOME";
     case StageId::kSafetyReject:
       return "SAFETY_REJECT";
     case StageId::kDone:

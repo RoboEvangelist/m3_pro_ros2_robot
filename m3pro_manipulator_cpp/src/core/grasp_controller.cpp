@@ -1,5 +1,7 @@
 #include "m3pro/core/grasp_controller.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace m3pro::core {
@@ -39,6 +41,9 @@ void GraspSupervisor::enter_state(const GraspSupervisorState next, const uint64_
   state_ = next;
   state_enter_ns_ = now_ns;
   arm_command_sent_ = false;
+  if (next == GraspSupervisorState::kIdle || next == GraspSupervisorState::kAcquireTarget) {
+    approach_observe_sent_ = false;
+  }
   if (next == GraspSupervisorState::kAcquireTarget || next == GraspSupervisorState::kSettleRemeasure) {
     sample_buf_.clear();
     last_sample_stamp_ns_ = 0;
@@ -71,6 +76,7 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
   ++trace_id_;
   trace_seq_ = 0;
   target_color_ = target_color;
+  place_only_ = false;
   last_error_ = StatusCode::kOk;
   approach_retries_ = 0;
   last_valid_meas_ns_ = now_ns;
@@ -88,9 +94,24 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
 
 void GraspSupervisor::abort(const uint64_t now_ns) noexcept {
   stop_base();
+  place_only_ = false;
   last_error_ = StatusCode::kAborted;
   emit_trace(now_ns, StageId::kAbort, StatusCode::kAborted);
   enter_state(GraspSupervisorState::kIdle, now_ns);
+}
+
+bool GraspSupervisor::start_place_only(const uint64_t now_ns) noexcept {
+  if (kin_ == nullptr || !kin_->initialized() || ik_solver_ == nullptr) {
+    return false;
+  }
+  ++trace_id_;
+  trace_seq_ = 0;
+  last_error_ = StatusCode::kOk;
+  place_only_ = true;
+  last_tick_ns_ = now_ns;
+  emit_trace(now_ns, StageId::kHoldLifted, StatusCode::kOk);
+  enter_state(GraspSupervisorState::kHoldLifted, now_ns);
+  return true;
 }
 
 void GraspSupervisor::on_load_current_amps(const double amps, const uint64_t now_ns) noexcept {
@@ -142,6 +163,30 @@ void GraspSupervisor::step_arm_phase(
   }
 }
 
+void GraspSupervisor::tick_hold_lifted(
+    const uint64_t now_ns, const uint64_t state_elapsed_ms,
+    const ArmConfigurationSnapshot& arm_snapshot) noexcept {
+  constexpr double kMinBearingDenomM = 0.05;
+  const CalibrationConfig& calib = kin_->calibration();
+  const int64_t hold_ms = place_only_ ? 0LL : calib.supervisor.place_hold_ms;
+  if (static_cast<int64_t>(state_elapsed_ms) < hold_ms) {
+    return;
+  }
+  if (place_only_) {
+    active_grip_hold_deg_ =
+        std::clamp(arm_snapshot.gripper.wire_deg, calib.gripper.min_deg, calib.gripper.max_deg);
+  }
+  const Eigen::Vector3d& tgt = calib.supervisor.place_target_base_m;
+  const double place_yaw = std::atan2(tgt.y(), std::max(kMinBearingDenomM, tgt.x()));
+  if (!ik_solver_->plan_safe_grasp(
+          arm_snapshot.kin_deg, tgt, place_yaw, active_grip_hold_deg_, active_grip_hold_deg_,
+          pregrasp_ik_, grasp_ik_)) {
+    fail(StatusCode::kUnreachable, now_ns);
+    return;
+  }
+  enter_state(GraspSupervisorState::kPlacePregrasp, now_ns);
+}
+
 void GraspSupervisor::tick(
     const uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement, const bool jaws_occupied) noexcept {
@@ -165,7 +210,7 @@ void GraspSupervisor::tick(
       tick_acquire_target(now_ns, elapsed_ms, dt_s, arm_snapshot, latest_measurement);
       return;
     case GraspSupervisorState::kApproachBase:
-      tick_approach_base(now_ns, elapsed_ms, dt_s, latest_measurement);
+      tick_approach_base(now_ns, elapsed_ms, dt_s, arm_snapshot, latest_measurement);
       return;
     case GraspSupervisorState::kSettleRemeasure:
       tick_settle_remeasure(now_ns, elapsed_ms, arm_snapshot, latest_measurement);
@@ -231,13 +276,41 @@ void GraspSupervisor::tick(
         if (metrics_ != nullptr) {
           metrics_->grasp_successes.fetch_add(1, std::memory_order_relaxed);
         }
-        emit_trace(now_ns, StageId::kDone, StatusCode::kOk);
-        enter_state(GraspSupervisorState::kSucceeded, now_ns);
+        if (calib.supervisor.auto_place_after_lift) {
+          place_only_ = false;
+          emit_trace(now_ns, StageId::kHoldLifted, StatusCode::kOk);
+          enter_state(GraspSupervisorState::kHoldLifted, now_ns);
+        } else {
+          emit_trace(now_ns, StageId::kDone, StatusCode::kOk);
+          enter_state(GraspSupervisorState::kSucceeded, now_ns);
+        }
       } else {
         fail(StatusCode::kVerifyFailed, now_ns);
       }
       return;
     }
+    case GraspSupervisorState::kHoldLifted:
+      tick_hold_lifted(now_ns, elapsed_ms, arm_snapshot);
+      return;
+    case GraspSupervisorState::kPlacePregrasp:
+      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, pregrasp_ik_.kin_deg, active_grip_hold_deg_,
+                     calib.arm.move_time_ms, StageId::kPlacePregrasp, GraspSupervisorState::kPlaceDescend);
+      return;
+    case GraspSupervisorState::kPlaceDescend:
+      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, grasp_ik_.kin_deg, active_grip_hold_deg_,
+                     calib.arm.move_time_ms, StageId::kPlaceDescend, GraspSupervisorState::kPlaceRelease);
+      return;
+    case GraspSupervisorState::kPlaceRelease:
+      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, grasp_ik_.kin_deg, calib.gripper.open_deg,
+                     calib.arm.gripper_time_ms, StageId::kPlaceRelease, GraspSupervisorState::kReturnHome);
+      return;
+    case GraspSupervisorState::kReturnHome:
+      step_arm_phase(now_ns, elapsed_ms, arm_snapshot, calib.arm.init_kin_deg, calib.gripper.open_deg,
+                     calib.arm.move_time_ms, StageId::kReturnHome, GraspSupervisorState::kSucceeded);
+      if (state_ == GraspSupervisorState::kSucceeded) {
+        emit_trace(now_ns, StageId::kDone, StatusCode::kOk);
+      }
+      return;
   }
 }
 

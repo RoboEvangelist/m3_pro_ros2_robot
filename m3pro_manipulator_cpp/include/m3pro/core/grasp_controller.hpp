@@ -38,6 +38,11 @@ enum class GraspSupervisorState : uint8_t {
   kCloseGripper,
   kLift,
   kVerifyJaws,
+  kHoldLifted,
+  kPlacePregrasp,
+  kPlaceDescend,
+  kPlaceRelease,
+  kReturnHome,
   kSucceeded,
   kFailed,
 };
@@ -62,6 +67,16 @@ constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexc
       return "LIFT";
     case GraspSupervisorState::kVerifyJaws:
       return "VERIFY_JAWS";
+    case GraspSupervisorState::kHoldLifted:
+      return "HOLD_LIFTED";
+    case GraspSupervisorState::kPlacePregrasp:
+      return "PLACE_PREGRASP";
+    case GraspSupervisorState::kPlaceDescend:
+      return "PLACE_DESCEND";
+    case GraspSupervisorState::kPlaceRelease:
+      return "PLACE_RELEASE";
+    case GraspSupervisorState::kReturnHome:
+      return "RETURN_HOME";
     case GraspSupervisorState::kSucceeded:
       return "SUCCEEDED";
     case GraspSupervisorState::kFailed:
@@ -108,6 +123,7 @@ class GraspSupervisor {
       const GraspSupervisorConfig& cfg) noexcept;
 
   void start_grasp(const ColorId target_color, const uint64_t now_ns) noexcept;
+  bool start_place_only(const uint64_t now_ns) noexcept;
   void abort(const uint64_t now_ns) noexcept;
   void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
   void on_rail_power_sample(
@@ -160,7 +176,12 @@ class GraspSupervisor {
       const uint64_t now_ns,
       const uint64_t state_elapsed_ms,
       const double dt_s,
+      const ArmConfigurationSnapshot& arm_snapshot,
       const BlockMeasurement3D* latest_measurement) noexcept;
+  void tick_hold_lifted(
+      const uint64_t now_ns,
+      const uint64_t state_elapsed_ms,
+      const ArmConfigurationSnapshot& arm_snapshot) noexcept;
   void tick_settle_remeasure(
       const uint64_t now_ns,
       const uint64_t state_elapsed_ms,
@@ -196,6 +217,8 @@ class GraspSupervisor {
   uint64_t last_sample_stamp_ns_{0};
   int approach_retries_{0};
   bool arm_command_sent_{false};
+  bool approach_observe_sent_{false};
+  bool place_only_{false};
   double adaptive_close_deg_{142.0};
   double active_grip_hold_deg_{142.0};
   CompliantGripperController compliant_gripper_{};
