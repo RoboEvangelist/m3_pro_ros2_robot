@@ -134,6 +134,10 @@ if(BUILD_TESTING)
     NAME test_m3pro_ctl
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_m3pro_ctl.py"
   )
+  add_test(
+    NAME test_yoloworld_and_launch
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_yoloworld_and_launch.py"
+  )
 endif()
 
 ament_package()

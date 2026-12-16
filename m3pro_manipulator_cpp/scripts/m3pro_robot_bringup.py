@@ -36,7 +36,8 @@ def build_remote_supervisor_script(
   """Generate an in-memory remote Python script that writes zero files to the robot."""
   setup = f"{_REMOTE_SETUP}export ROS_DOMAIN_ID={int(ros_domain_id)}; "
   cam_cmd = (setup + "exec ros2 launch orbbec_camera dabai_dcw2.launch.py "
-             "enable_point_cloud:=true enable_colored_point_cloud:=true depth_registration:=true")
+             "enable_point_cloud:=true enable_colored_point_cloud:=true "
+             "depth_registration:=true color_fps:=15 enable_ir:=false")
   pwr_cmd = setup + "exec python3 -c " + shlex.quote(power_monitor_src)
   yolo_cmd = (setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) +
               f" --ros-args -p weights_path:={shlex.quote(yoloworld_weights)}"

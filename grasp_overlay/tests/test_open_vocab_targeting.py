@@ -176,6 +176,25 @@ class YoloWorldDetectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             YoloWorldDetector()
 
+    def test_coordinator_continuous_one_shot_false_and_clear(self):
+        published = []
+        class _FakeDet:
+            def detect(self, _img, _label):
+                return [Detection("red", 0.9, BBox(50, 40, 110, 80))]
+        coord = PromptTargetCoordinator(
+            detector=_FakeDet(),
+            publish=lambda b: published.append(list(b)),
+            vlm=None,
+            min_confidence=0.1,
+        )
+        coord.set_command("red")
+        self.assertIsNotNone(coord.on_image("frame1", one_shot=False))
+        self.assertEqual(coord.target_label, "red")
+        self.assertIsNotNone(coord.on_image("frame2", one_shot=False))
+        self.assertEqual(len(published), 2)
+        coord.clear()
+        self.assertIsNone(coord.target_label)
+
 
 if __name__ == "__main__":
     unittest.main()
