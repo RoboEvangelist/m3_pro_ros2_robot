@@ -99,6 +99,7 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
   Eigen::Vector3d rel_block(0.85, -0.25, 0.03);
   double rel_yaw = -40.0 * kDegToRad;
   bool saw_approach = false;
+  bool saw_approach_observe = false;
   for (int step = 0; step < 600 && sup.state() != GraspSupervisorState::kSucceeded &&
                      sup.state() != GraspSupervisorState::kFailed; ++step) {
     now_ns += 50'000'000ULL;
@@ -107,6 +108,11 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
     sup.tick(now_ns, snap, &meas, true);
     if (sup.state() == GraspSupervisorState::kApproachBase) {
       saw_approach = true;
+      for (const auto& cmd : arm_sink->commands) {
+        if (cmd.joints_deg[1] == 120 && cmd.joints_deg[3] == 0) {
+          saw_approach_observe = true;
+        }
+      }
       const Twist2D tw = sup.last_cmd_vel();
       const double dtheta = tw.wz * 0.05;
       const double c = std::cos(-dtheta), s = std::sin(-dtheta);
@@ -117,6 +123,7 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
     }
   }
   EXPECT_TRUE(saw_approach);
+  EXPECT_TRUE(saw_approach_observe);
   EXPECT_GT(base_sink->nonzero_count, 5);
   EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
 
@@ -178,4 +185,53 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
   sup.tick(now_ns, snap, nullptr, true);
   EXPECT_EQ(sup.state(), GraspSupervisorState::kFailed);
   EXPECT_EQ(sup.last_error(), StatusCode::kSelfCollision);
+}
+
+TEST(GraspControllerTest, AutoPlaceSequenceAndStartPlaceOnlyCompleteSafely) {
+  auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  cal.value.supervisor.auto_place_after_lift = true;
+  cal.value.supervisor.place_hold_ms = 100;
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>();
+  ik->init(kin, guard);
+
+  uint64_t now_ns = 2'000'000'000ULL;
+  const auto est = std::make_shared<ArmStateEstimator>();
+  est->init(kin, now_ns);
+  const auto arm_sink = std::make_shared<MockArmSink>(est, &now_ns);
+  const auto base_sink = std::make_shared<MockBaseSink>();
+  GraspSupervisorConfig cfg; cfg.dry_run = false;
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, arm_sink, base_sink, std::make_shared<NullTracer>(),
+           std::make_shared<PipelineMetrics>(), cfg);
+  sup.start_grasp(ColorId::kGreen, now_ns);
+
+  bool saw_hold = false, saw_place_release = false, saw_return_home = false;
+  ArmConfigurationSnapshot snap;
+  for (int step = 0; step < 500 && sup.state() != GraspSupervisorState::kSucceeded &&
+                     sup.state() != GraspSupervisorState::kFailed; ++step) {
+    now_ns += 50'000'000ULL;
+    ASSERT_TRUE(est->snapshot(now_ns, snap));
+    const auto meas = make_block(Eigen::Vector3d(0.21, 0.04, 0.03), 0.1, now_ns);
+    sup.tick(now_ns, snap, &meas, true);
+    saw_hold |= (sup.state() == GraspSupervisorState::kHoldLifted);
+    saw_place_release |= (sup.state() == GraspSupervisorState::kPlaceRelease);
+    saw_return_home |= (sup.state() == GraspSupervisorState::kReturnHome);
+  }
+  EXPECT_TRUE(saw_hold && saw_place_release && saw_return_home);
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+
+  ASSERT_TRUE(sup.start_place_only(now_ns));
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kHoldLifted);
+  for (int step = 0; step < 300 && sup.state() != GraspSupervisorState::kSucceeded &&
+                     sup.state() != GraspSupervisorState::kFailed; ++step) {
+    now_ns += 50'000'000ULL;
+    ASSERT_TRUE(est->snapshot(now_ns, snap));
+    sup.tick(now_ns, snap, nullptr, false);
+  }
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
 }

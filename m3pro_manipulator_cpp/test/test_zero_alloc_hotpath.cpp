@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -15,6 +16,7 @@
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
 #include "m3pro/core/perception_3d.hpp"
+#include "m3pro/core/pointcloud_detector.hpp"
 
 namespace {
 
@@ -120,6 +122,29 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
   GraspIkSolution gr_sol;
   std::size_t hotpath_allocs = 999;
 
+  PointCloudClusterDetector3D pc_det;
+  pc_det.init(kin, tracer, metrics);
+  FixedVec<BlockMeasurement3D, PointCloudClusterDetector3D::kMaxClusters> pc_clusters;
+  std::vector<uint8_t> pc_buf;
+  const auto push_pt = [&](const Eigen::Vector3d& pb, uint8_t b, uint8_t g, uint8_t r) {
+    const Eigen::Vector3d pc = snap.cam_optical_pose_base.rot.transpose() *
+                               (pb - cal.value.cartesian_offset_base - snap.cam_optical_pose_base.pos);
+    const float fx = static_cast<float>(pc.x()), fy = static_cast<float>(pc.y()), fz = static_cast<float>(pc.z());
+    const uint32_t rgb = (uint32_t{r} << 16U) | (uint32_t{g} << 8U) | uint32_t{b};
+    const std::size_t off = pc_buf.size();
+    pc_buf.resize(off + 16U, 0U);
+    std::memcpy(pc_buf.data() + off, &fx, 4); std::memcpy(pc_buf.data() + off + 4, &fy, 4);
+    std::memcpy(pc_buf.data() + off + 8, &fz, 4); std::memcpy(pc_buf.data() + off + 12, &rgb, 4);
+  };
+  (void)arm_est.snapshot(1'000'000'000ULL, snap);
+  for (int ix = 0; ix < 6; ++ix)
+    for (int iy = -3; iy < 3; ++iy)
+      push_pt(Eigen::Vector3d(0.26 + 0.03 * ix, 0.03 * iy, 0.0), 70, 70, 70);
+  for (int i = 0; i < 16; ++i)
+    push_pt(Eigen::Vector3d(0.34 + 0.005 * (i % 4), 0.01 * (i / 4), 0.04), 20, 220, 20);
+  const uint32_t pc_w = static_cast<uint32_t>(pc_buf.size() / 16U);
+  const PointCloud2View pc_view{pc_buf.data(), pc_w, 1U, 16U, pc_w * 16U, 0, 4, 8, 12, true, false};
+
   {
     const AllocationGuard alloc_guard;
     for (int frame = 0; frame < 5; ++frame) {
@@ -129,6 +154,8 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
       (void)guard->check_posture(*kin, snap.kin_deg, snap.gripper.wire_deg);
       (void)guard->check_trajectory(
           *kin, snap.kin_deg, 30.0, cal.value.arm.lift_kin_deg, 142.0);
+      (void)pc_det.detect_clusters(
+          pc_view, color_intr, snap, ColorId::kGreen, nullptr, t_now, supervisor.trace_id(), pc_clusters);
       if (detector.detect(color_bgr, 640, 480, 640 * 3, ColorId::kGreen, dets, false)) {
         (void)estimator.estimate_block_pose(
             dets[0], detector.last_component_labels(), 640, 480, dview, color_intr, depth_intr,

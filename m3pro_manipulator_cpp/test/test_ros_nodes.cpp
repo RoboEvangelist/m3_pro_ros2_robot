@@ -3,11 +3,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include "m3pro/core/config_loader.hpp"
 #include "m3pro/ros/arm_feedback_node.hpp"
@@ -283,4 +286,65 @@ TEST_F(RosNodesTest, CompliantLoadCurrentTopicStopsClosingEarly) {
   EXPECT_GE(pub_grip_load->get_subscription_count(), 1u);
   EXPECT_GT(rx_poses, 0);
   EXPECT_LT(std::fabs(last_bp.pose.position.y), 0.03);
+}
+
+TEST_F(RosNodesTest, PointCloudStreamingRoiTrackGateAndPlacePrompt) {
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
+  opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
+  opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
+  opts.append_parameter_override("dry_run", false);
+  opts.arguments({"--ros-args", "-r", "__node:=pc_ros_grasp"});
+  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  const auto tester = std::make_shared<rclcpp::Node>("pc_ros_tester");
+  const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
+  const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);
+  const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
+  const auto pub_corner = tester->create_publisher<std_msgs::msg::Int16MultiArray>("/corner_xy", 10);
+  rclcpp::executors::SingleThreadedExecutor exec; exec.add_node(grasp); exec.add_node(tester);
+  sensor_msgs::msg::CameraInfo ci; ci.width = 640; ci.height = 480;
+  ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0}; pub_ci->publish(ci);
+  const auto cal = m3pro::core::load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<m3pro::core::M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  m3pro::core::ArmStateEstimator est; est.init(kin, 1ULL);
+  m3pro::core::ArmConfigurationSnapshot snap; ASSERT_TRUE(est.snapshot(1ULL, snap));
+  const auto make_pc = [&](const double ox, const double oy, int& u_out, int& v_out) {
+    sensor_msgs::msg::PointCloud2 pc; pc.height = 1U; pc.point_step = 16U;
+    const char* nms[4] = {"x", "y", "z", "rgb"};
+    for (uint32_t i = 0; i < 4U; ++i) {
+      sensor_msgs::msg::PointField f; f.name = nms[i]; f.offset = i * 4U;
+      f.datatype = sensor_msgs::msg::PointField::FLOAT32; f.count = 1U; pc.fields.push_back(f);
+    }
+    const auto add_pt = [&](double xb, double yb, double zb, uint8_t r) {
+      const Eigen::Vector3d c = snap.cam_optical_pose_base.rot.transpose() *
+          (Eigen::Vector3d(xb, yb, zb) - cal.value.cartesian_offset_base - snap.cam_optical_pose_base.pos);
+      const float v3[3] = {static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z())};
+      const uint32_t rgb = (uint32_t{r} << 16U) | 0x1414U;
+      const std::size_t off = pc.data.size(); pc.data.resize(off + 16U, 0U);
+      std::memcpy(pc.data.data() + off, v3, 12U); std::memcpy(pc.data.data() + off + 12U, &rgb, 4U);
+    };
+    for (int i = 0; i < 100; ++i) add_pt(0.24 + 0.03 * (i / 10), 0.03 * ((i % 10) - 5), 0.0, 70);
+    for (int i = 0; i < 40; ++i) add_pt(ox + 0.008 * ((i % 4) - 1.5), oy + 0.008 * (((i / 4) % 4) - 1.5), 0.02 + 0.015 * (i / 16), 235);
+    pc.width = static_cast<uint32_t>(pc.data.size() / 16U); pc.row_step = pc.width * 16U;
+    const Eigen::Vector3d c = snap.cam_optical_pose_base.rot.transpose() *
+        (Eigen::Vector3d(ox, oy, 0.035) - cal.value.cartesian_offset_base - snap.cam_optical_pose_base.pos);
+    u_out = static_cast<int>(std::lround(480.9 * (c.x() / c.z()) + 322.3));
+    v_out = static_cast<int>(std::lround(480.9 * (c.y() / c.z()) + 240.8));
+    return pc;
+  };
+  int u = 0, v = 0; const auto near_pc = make_pc(0.36, 0.02, u, v);
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("red cylinder")); exec.spin_some();
+  const auto box = std_msgs::msg::Int16MultiArray{}.set__data(
+      {static_cast<int16_t>(u - 25), static_cast<int16_t>(v - 25), static_cast<int16_t>(u + 25), static_cast<int16_t>(v + 25)});
+  for (int i = 0; i < 4; ++i) { pub_corner->publish(box); pub_pc->publish(near_pc); exec.spin_some(); grasp->trigger_control_tick_now(); }
+  EXPECT_EQ(grasp->supervisor_state(), m3pro::core::GraspSupervisorState::kApproachBase);
+  pub_corner->publish(box); pub_pc->publish(make_pc(0.68, 0.28, u, v)); exec.spin_some(); grasp->trigger_control_tick_now();
+  EXPECT_EQ(grasp->supervisor_state(), m3pro::core::GraspSupervisorState::kApproachBase);
+  EXPECT_NEAR(grasp->latest_measurement().centroid_base.x(), 0.36, 0.03);
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("put down")); exec.spin_some();
+  EXPECT_EQ(grasp->supervisor_state(), m3pro::core::GraspSupervisorState::kHoldLifted);
+  grasp->trigger_control_tick_now(); EXPECT_EQ(grasp->supervisor_state(), m3pro::core::GraspSupervisorState::kPlacePregrasp);
 }
