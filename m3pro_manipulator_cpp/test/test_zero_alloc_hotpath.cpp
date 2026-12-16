@@ -124,7 +124,9 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
 
   PointCloudClusterDetector3D pc_det;
   pc_det.init(kin, tracer, metrics);
-  FixedVec<BlockMeasurement3D, PointCloudClusterDetector3D::kMaxClusters> pc_clusters;
+  auto euc_res = PerceptionFactory::create_pointcloud_detector_3d("euclidean_3d", kin, tracer, metrics);
+  ASSERT_TRUE(euc_res.ok);
+  FixedVec<BlockMeasurement3D, kMaxClusters3D> pc_clusters;
   std::vector<uint8_t> pc_buf;
   const auto push_pt = [&](const Eigen::Vector3d& pb, uint8_t b, uint8_t g, uint8_t r) {
     const Eigen::Vector3d pc = snap.cam_optical_pose_base.rot.transpose() *
@@ -155,6 +157,8 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
       (void)guard->check_trajectory(
           *kin, snap.kin_deg, 30.0, cal.value.arm.lift_kin_deg, 142.0);
       (void)pc_det.detect_clusters(
+          pc_view, color_intr, snap, ColorId::kGreen, nullptr, t_now, supervisor.trace_id(), pc_clusters);
+      (void)euc_res.value->detect_clusters(
           pc_view, color_intr, snap, ColorId::kGreen, nullptr, t_now, supervisor.trace_id(), pc_clusters);
       if (detector.detect(color_bgr, 640, 480, 640 * 3, ColorId::kGreen, dets, false)) {
         (void)estimator.estimate_block_pose(

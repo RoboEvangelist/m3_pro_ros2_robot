@@ -293,9 +293,9 @@ TEST_F(RosNodesTest, PointCloudStreamingRoiTrackGateAndPlacePrompt) {
   opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf"));
   opts.append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"));
   opts.append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml"));
-  opts.append_parameter_override("dry_run", false);
+  opts.append_parameter_override("dry_run", false); opts.append_parameter_override("pointcloud_backend", std::string("euclidean_3d"));
   opts.arguments({"--ros-args", "-r", "__node:=pc_ros_grasp"});
-  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts); EXPECT_EQ(grasp->pointcloud_detector().backend_name(), "euclidean_3d");
   const auto tester = std::make_shared<rclcpp::Node>("pc_ros_tester");
   const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
   const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);

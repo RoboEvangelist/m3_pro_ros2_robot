@@ -10,6 +10,7 @@
 #include "m3pro/core/config_loader.hpp"
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
+#include "m3pro/core/perception_interfaces.hpp"
 #include "m3pro/core/pointcloud_detector.hpp"
 
 namespace {
@@ -177,4 +178,53 @@ TEST(PointCloudDetectorTest, OrganizedCloudRoiFrustumAndApertureReject) {
   const Detection2D miss_roi{ColorId::kAny, 0, 0, 20, 20, 10.0f, 10.0f, 400U, 0.9f, 0U};
   EXPECT_FALSE(
       det.detect_clusters(view, intr, snap, ColorId::kAny, &miss_roi, 7'000'000'000ULL, 6U, out));
+}
+
+TEST(PointCloudDetectorTest, PerceptionFactoryCreatesAndValidatesSwappableBackends) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+
+  const auto d2d = PerceptionFactory::create_detector_2d("hsv");
+  ASSERT_TRUE(d2d.ok);
+  EXPECT_EQ(d2d.value->backend_name(), "hsv");
+  EXPECT_FALSE(PerceptionFactory::create_detector_2d("unknown_2d").ok);
+
+  const auto dep = PerceptionFactory::create_depth_estimator_3d("pca_depth", kin);
+  ASSERT_TRUE(dep.ok);
+  EXPECT_EQ(dep.value->backend_name(), "pca_depth");
+  EXPECT_FALSE(PerceptionFactory::create_depth_estimator_3d("bad_depth", kin).ok);
+
+  const auto grid_pc = PerceptionFactory::create_pointcloud_detector_3d("grid_euclidean", kin);
+  ASSERT_TRUE(grid_pc.ok);
+  EXPECT_EQ(grid_pc.value->backend_name(), "grid_euclidean");
+  const auto euc_pc = PerceptionFactory::create_pointcloud_detector_3d("euclidean_3d", kin);
+  ASSERT_TRUE(euc_pc.ok);
+  EXPECT_EQ(euc_pc.value->backend_name(), "euclidean_3d");
+  EXPECT_FALSE(PerceptionFactory::create_pointcloud_detector_3d("voxel_unknown", kin).ok);
+
+  ArmStateEstimator est;
+  est.init(kin, 1'000'000'000ULL);
+  ArmConfigurationSnapshot snap;
+  ASSERT_TRUE(est.snapshot(1'000'000'000ULL, snap));
+  std::vector<uint8_t> buf;
+  add_floor_patch(*kin, snap, buf);
+  add_cylinder_cluster(
+      *kin, snap, Eigen::Vector3d(0.36, 0.03, 0.0), 0.020, 0.065, {20U, 25U, 235U}, buf);
+  add_cylinder_cluster(
+      *kin, snap, Eigen::Vector3d(0.44, -0.11, 0.0), 0.020, 0.065, {235U, 25U, 20U}, buf);
+  const uint32_t n_pts = static_cast<uint32_t>(buf.size() / 16U);
+  const auto view = make_view(buf, n_pts, 1U);
+  const CameraIntrinsics intr{480.9, 480.9, 322.3, 240.8, 640, 480};
+  FixedVec<BlockMeasurement3D, kMaxClusters3D> out;
+
+  ASSERT_TRUE(euc_pc.value->detect_clusters(
+      view, intr, snap, ColorId::kRed, nullptr, 8'000'000'000ULL, 7U, out));
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_NEAR(out[0].centroid_base.x(), 0.36, 0.025);
+  EXPECT_TRUE(euc_pc.value->detect_clusters(
+      view, intr, snap, ColorId::kAny, nullptr, 9'000'000'000ULL, 8U, out));
+  EXPECT_EQ(out.size(), 2u);
 }
