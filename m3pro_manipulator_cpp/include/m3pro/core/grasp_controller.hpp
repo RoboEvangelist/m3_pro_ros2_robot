@@ -101,6 +101,7 @@ struct GraspSupervisorConfig {
   int64_t settle_hold_ms{400};
   int64_t arm_step_timeout_ms{6000};
   int max_approach_retries{2};
+  int max_grasp_angle_retries{1};
   int64_t min_arm_motion_observe_ms{100};
 
   static constexpr GraspSupervisorConfig from_supervisor_params(
@@ -112,6 +113,7 @@ struct GraspSupervisorConfig {
         p.settle_hold_ms,
         p.arm_step_timeout_ms,
         p.max_approach_retries,
+        p.max_grasp_angle_retries,
         p.min_arm_motion_observe_ms,
     };
   }
@@ -236,6 +238,9 @@ class GraspSupervisor {
   bool place_only_{false};
   double adaptive_close_deg_{142.0};
   double active_grip_hold_deg_{142.0};
+  double effective_grasp_width_m_{0.035};
+  std::size_t active_angle_idx_{0};
+  int grasp_angle_attempt_{0};
   CompliantGripperController compliant_gripper_{};
   FixedVec<BlockMeasurement3D, 8> sample_buf_{};
   BlockMeasurement3D locked_target_{};

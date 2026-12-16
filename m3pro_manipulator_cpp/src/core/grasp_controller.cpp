@@ -49,7 +49,7 @@ void GraspSupervisor::enter_state(const GraspSupervisorState next, const uint64_
     last_sample_stamp_ns_ = 0;
   }
   if (next == GraspSupervisorState::kCloseGripper && kin_ != nullptr && kin_->initialized()) {
-    compliant_gripper_.begin(*kin_, locked_target_.width_m, adaptive_close_deg_, now_ns);
+    compliant_gripper_.begin(*kin_, effective_grasp_width_m_, adaptive_close_deg_, now_ns);
     active_grip_hold_deg_ = compliant_gripper_.hold_deg();
   }
 }
@@ -90,6 +90,9 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
   place_only_ = false;
   last_error_ = StatusCode::kOk;
   approach_retries_ = 0;
+  effective_grasp_width_m_ = 0.035;
+  active_angle_idx_ = 0;
+  grasp_angle_attempt_ = 0;
   last_valid_meas_ns_ = now_ns;
   last_tick_ns_ = now_ns;
   locked_target_ = BlockMeasurement3D{};

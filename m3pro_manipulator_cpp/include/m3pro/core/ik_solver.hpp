@@ -2,6 +2,7 @@
 #define M3PRO_CORE_IK_SOLVER_HPP_
 
 #include <Eigen/Core>
+#include <cstddef>
 #include <memory>
 
 #include "m3pro/core/collision_guard.hpp"
@@ -50,6 +51,21 @@ class GraspIkSolver {
       const double close_gripper_deg,
       GraspIkSolution& pregrasp_out,
       GraspIkSolution& grasp_out) const noexcept;
+
+  bool plan_safe_grasp_for_shape(
+      const JointArray5& current_kin_deg,
+      const Eigen::Vector3d& target_base,
+      double object_yaw_base_rad,
+      double object_length_m,
+      double object_width_m,
+      double open_gripper_deg,
+      std::size_t start_angle_index,
+      GraspIkSolution& pregrasp_out,
+      GraspIkSolution& grasp_out,
+      double& effective_width_m_out,
+      double& close_gripper_deg_out,
+      std::size_t& chosen_angle_index_out,
+      StatusCode& status_out) const noexcept;
 
  private:
   bool refine_ik_for_pitch(

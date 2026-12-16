@@ -124,6 +124,7 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
         {"open_deg", &cfg.gripper.open_deg}, {"close_deg", &cfg.gripper.close_deg}, {"min_deg", &cfg.gripper.min_deg},
         {"max_deg", &cfg.gripper.max_deg}, {"min_close_deg", &cfg.gripper.min_close_deg},
         {"max_close_deg", &cfg.gripper.max_close_deg}, {"max_aperture_m", &cfg.gripper.max_aperture_m},
+        {"max_graspable_width_m", &cfg.gripper.max_graspable_width_m},
         {"min_graspable_width_m", &cfg.gripper.min_graspable_width_m},
         {"squeeze_margin_m", &cfg.gripper.squeeze_margin_m},
         {"urdf_rlink1_open_rad", &cfg.gripper.urdf_rlink1_open_rad},
@@ -174,6 +175,7 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
     read_opt(sup, "settle_hold_ms", cfg.supervisor.settle_hold_ms);
     read_opt(sup, "arm_step_timeout_ms", cfg.supervisor.arm_step_timeout_ms);
     read_opt(sup, "max_approach_retries", cfg.supervisor.max_approach_retries);
+    read_opt(sup, "max_grasp_angle_retries", cfg.supervisor.max_grasp_angle_retries);
     read_opt(sup, "min_arm_motion_observe_ms", cfg.supervisor.min_arm_motion_observe_ms);
     read_opt(sup, "auto_place_after_lift", cfg.supervisor.auto_place_after_lift);
     read_opt(sup, "place_hold_ms", cfg.supervisor.place_hold_ms);

@@ -99,6 +99,7 @@ struct GripperCalibrationParams {
   double min_close_deg{114.0};
   double max_close_deg{155.0};
   double max_aperture_m{kDefaultGripperMaxApertureM};
+  double max_graspable_width_m{0.060};
   double min_graspable_width_m{0.005};
   // Target slightly narrower than measured block width to ensure firm jaw compliance grip.
   double squeeze_margin_m{0.006};
@@ -183,6 +184,7 @@ struct SupervisorParams {
   int64_t settle_hold_ms{400};
   int64_t arm_step_timeout_ms{6000};
   int max_approach_retries{2};
+  int max_grasp_angle_retries{1};
   int64_t min_arm_motion_observe_ms{100};
   bool auto_place_after_lift{false};
   int64_t place_hold_ms{800};

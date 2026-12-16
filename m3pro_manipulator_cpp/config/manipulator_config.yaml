@@ -48,6 +48,7 @@ gripper:
   min_close_deg: 114.0
   max_close_deg: 155.0
   max_aperture_m: 0.068
+  max_graspable_width_m: 0.060
   min_graspable_width_m: 0.005
   squeeze_margin_m: 0.012
   urdf_rlink1_open_rad: 0.0
@@ -126,6 +127,7 @@ supervisor:
   settle_hold_ms: 400
   arm_step_timeout_ms: 6000
   max_approach_retries: 2
+  max_grasp_angle_retries: 1
   min_arm_motion_observe_ms: 100
   auto_place_after_lift: false
   place_hold_ms: 800

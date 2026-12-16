@@ -4,9 +4,12 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <vector>
 
+#include "m3pro/core/arm_state_estimator.hpp"
 #include "m3pro/core/collision_guard.hpp"
 #include "m3pro/core/config_loader.hpp"
+#include "m3pro/core/grasp_controller.hpp"
 #include "m3pro/core/ik_solver.hpp"
 #include "m3pro/core/kinematics.hpp"
 
@@ -139,4 +142,75 @@ TEST(KinematicsAndIkTest, ForwardKinematicsHandEyeJointsAndSafeArbitraryPoseIk) 
       cal.value.arm.init_kin_deg, Eigen::Vector3d(0.75, 0.0, 0.03), 0.0, 30.0, 142.0, pre_sol, gr_sol));
   EXPECT_FALSE(solver.solve_grasp_ik(Eigen::Vector3d(-0.20, 0.0, 0.03), 0.0, opts, gr_sol));
   EXPECT_FALSE(solver.solve_grasp_ik(Eigen::Vector3d(0.14, -0.11, 0.025), 0.0, opts, gr_sol));
+}
+
+TEST(CalibrationAndKinematicsTest, OversizedRejectionAndMultiAngleGraspFallback) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>();
+  ik->init(kin, guard);
+
+  GraspIkSolution pre, gr;
+  double eff_w = 0.0, close_deg = 0.0;
+  std::size_t ang_idx = 0;
+  StatusCode st = StatusCode::kOk;
+  EXPECT_FALSE(ik->plan_safe_grasp_for_shape(
+      cal.value.arm.init_kin_deg, {0.21, 0.0, 0.03}, 0.0, 0.082, 0.075,
+      cal.value.gripper.open_deg, 0U, pre, gr, eff_w, close_deg, ang_idx, st));
+  EXPECT_EQ(st, StatusCode::kObjectTooWide);
+  ASSERT_TRUE(ik->plan_safe_grasp_for_shape(
+      cal.value.arm.init_kin_deg, {0.21, 0.0, 0.03}, 0.0, 0.036, 0.074,
+      cal.value.gripper.open_deg, 0U, pre, gr, eff_w, close_deg, ang_idx, st));
+  EXPECT_EQ(ang_idx, 1u);
+  EXPECT_NEAR(eff_w, 0.036, 0.004);
+  EXPECT_LE(eff_w, cal.value.gripper.max_graspable_width_m);
+
+  uint64_t now_ns = 5'000'000'000ULL;
+  const auto est = std::make_shared<ArmStateEstimator>();
+  est->init(kin, now_ns);
+  struct ArmRec final : IArmCommandSink, IBaseCommandSink {
+    ArmRec(std::shared_ptr<ArmStateEstimator> e, uint64_t* t) : est(e), now(t) {}
+    void send_arm6_wire(const ServoWireCommand& c) noexcept override { cmds.push_back(c); est->on_arm6_wire_command(c, *now); }
+    void send_cmd_vel(const Twist2D& tw) noexcept override { nz_vel += (std::hypot(tw.vx, tw.vy) > 1e-6 || std::fabs(tw.wz) > 1e-6); }
+    std::shared_ptr<ArmStateEstimator> est; uint64_t* now; std::vector<ServoWireCommand> cmds{}; int nz_vel{0};
+  };
+  const auto sink = std::make_shared<ArmRec>(est, &now_ns);
+  const auto metrics = std::make_shared<PipelineMetrics>();
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, sink, sink, std::make_shared<NullTracer>(), metrics,
+           GraspSupervisorConfig::from_supervisor_params(cal.value.supervisor, false));
+
+  const auto run_sup = [&](double x, double len, double wid, int ticks, double* good_load,
+                           int16_t* r1 = nullptr, int16_t* r2 = nullptr) -> bool {
+    ArmConfigurationSnapshot snap;
+    bool retract = false, rel = false;
+    sup.start_grasp(ColorId::kRed, now_ns);
+    for (int i = 0; i < ticks && sup.state() < GraspSupervisorState::kAbandoned; ++i) {
+      now_ns += 50'000'000ULL;
+      if (!est->snapshot(now_ns, snap)) return false;
+      if (sup.state() == GraspSupervisorState::kDescendGrasp && r1 && r2)
+        (rel ? *r2 : *r1) = static_cast<int16_t>(std::lround(sup.planned_grasp_ik().kin_deg[4]));
+      if (good_load && sup.state() == GraspSupervisorState::kCloseGripper)
+        sup.on_load_current_amps(rel ? *good_load : 0.45, now_ns);
+      rel |= (sup.state() == GraspSupervisorState::kReleaseAbandon);
+      retract |= (sup.state() == GraspSupervisorState::kReleaseRetract);
+      const BlockMeasurement3D m{true, ColorId::kRed, {x, 0.0, 0.03}, {x, 0.0, 0.03}, x, x, 0.0,
+                                 len, wid, 0.045, 0.95, 320, 240, 120, now_ns};
+      sup.tick(now_ns, snap, &m, true);
+    }
+    return retract;
+  };
+  run_sup(0.45, 0.082, 0.075, 15, nullptr);
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kAbandoned);
+  EXPECT_EQ(sup.last_error(), StatusCode::kObjectTooWide);
+  EXPECT_EQ(metrics->safety_rejections.load(), 1u);
+  EXPECT_EQ(sink->nz_vel + static_cast<int>(sink->cmds.size()), 0);
+  double good_load = 0.16; int16_t roll1 = -1, roll2 = -1;
+  EXPECT_TRUE(run_sup(0.21, 0.046, 0.034, 500, &good_load, &roll1, &roll2));
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+  EXPECT_NE(roll1, roll2);
 }

@@ -1,6 +1,7 @@
 #include "m3pro/core/ik_solver.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace m3pro::core {
@@ -131,6 +132,58 @@ bool GraspIkSolver::plan_safe_grasp(
     }
   }
   return true;
+}
+
+bool GraspIkSolver::plan_safe_grasp_for_shape(
+    const JointArray5& current_kin_deg, const Eigen::Vector3d& target_base,
+    const double object_yaw_base_rad, const double object_length_m, const double object_width_m,
+    const double open_gripper_deg, const std::size_t start_angle_index,
+    GraspIkSolution& pregrasp_out, GraspIkSolution& grasp_out, double& effective_width_m_out,
+    double& close_gripper_deg_out, std::size_t& chosen_angle_index_out,
+    StatusCode& status_out) const noexcept {
+  constexpr double kHalfPi = 0.5 * kPi, kQuarterPi = 0.25 * kPi, kMinJawNorm = 1e-6;
+  static constexpr std::array<double, 4> kAngleOffsetsRad{0.0, kHalfPi, kQuarterPi, -kQuarterPi};
+  pregrasp_out = GraspIkSolution{}; grasp_out = GraspIkSolution{};
+  if (kin_ == nullptr || !kin_->initialized()) {
+    status_out = StatusCode::kNotInitialized;
+    return false;
+  }
+  const double wid = (std::isfinite(object_width_m) && object_width_m > 0.0) ? object_width_m : 0.0;
+  const double len = (std::isfinite(object_length_m) && object_length_m > 0.0) ? object_length_m : wid;
+  const double max_w = kin_->calibration().gripper.max_graspable_width_m;
+  if (wid > 0.0 && std::min(wid, len) > max_w) {
+    status_out = StatusCode::kObjectTooWide;
+    return false;
+  }
+  const Eigen::Vector2d u_long(std::cos(object_yaw_base_rad), std::sin(object_yaw_base_rad));
+  const Eigen::Vector2d u_short(-u_long.y(), u_long.x());
+  for (std::size_t idx = start_angle_index; idx < kAngleOffsetsRad.size(); ++idx) {
+    const double cand_yaw = wrap_angle_half_pi(object_yaw_base_rad + kAngleOffsetsRad[idx]);
+    const Eigen::Vector2d j_nom(-std::sin(cand_yaw), std::cos(cand_yaw));
+    const double w_nom = (wid > 0.0) ? std::hypot(len * j_nom.dot(u_long), wid * j_nom.dot(u_short)) : 0.0;
+    if ((wid > 0.0 && w_nom > max_w) ||
+        !plan_safe_grasp(current_kin_deg, target_base, cand_yaw, open_gripper_deg,
+                         kin_->width_to_gripper_close_deg(w_nom), pregrasp_out, grasp_out)) {
+      continue;
+    }
+    ArmFkResult fk;
+    kin_->forward_kinematics(grasp_out.urdf_rad, fk);
+    const Eigen::Vector2d jaw_xy(fk.jaw_axis_base.x(), fk.jaw_axis_base.y());
+    const double jn = jaw_xy.norm();
+    const double w_eff = (wid > 0.0 && jn > kMinJawNorm)
+                             ? std::hypot(len * (jaw_xy.dot(u_long) / jn), wid * (jaw_xy.dot(u_short) / jn))
+                             : wid;
+    if (wid > 0.0 && w_eff > max_w) {
+      pregrasp_out = GraspIkSolution{}; grasp_out = GraspIkSolution{}; continue;
+    }
+    effective_width_m_out = w_eff;
+    close_gripper_deg_out = kin_->width_to_gripper_close_deg(w_eff);
+    chosen_angle_index_out = idx;
+    status_out = StatusCode::kOk;
+    return true;
+  }
+  status_out = StatusCode::kUnreachable;
+  return false;
 }
 
 }  // namespace m3pro::core

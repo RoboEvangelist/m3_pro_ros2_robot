@@ -57,10 +57,19 @@ bool GraspSupervisor::try_lock_and_plan(
   if (metrics_ != nullptr) {
     metrics_->ik_queries.fetch_add(1, std::memory_order_relaxed);
   }
-  const double cand_close = kin_->width_to_gripper_close_deg(locked_target_.width_m);
-  reachable_out = ik_solver_->plan_safe_grasp(
+  double cand_close = kin_->calibration().gripper.close_deg;
+  StatusCode plan_status = StatusCode::kOk;
+  reachable_out = ik_solver_->plan_safe_grasp_for_shape(
       arm_snapshot.kin_deg, locked_target_.centroid_base, locked_target_.yaw_base_rad,
-      kin_->calibration().gripper.open_deg, cand_close, pregrasp_ik_, grasp_ik_);
+      locked_target_.length_m, locked_target_.width_m, kin_->calibration().gripper.open_deg, 0U,
+      pregrasp_ik_, grasp_ik_, effective_grasp_width_m_, cand_close, active_angle_idx_, plan_status);
+  if (!reachable_out && plan_status == StatusCode::kObjectTooWide) {
+    if (metrics_ != nullptr) metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
+    emit_trace(now_ns, StageId::kSafetyReject, StatusCode::kObjectTooWide, locked_target_.width_m,
+               locked_target_.length_m, kin_->calibration().gripper.max_graspable_width_m);
+    abandon(StatusCode::kObjectTooWide, now_ns);
+    return false;
+  }
   if (reachable_out) {
     adaptive_close_deg_ = cand_close;
     if (metrics_ != nullptr) {
@@ -286,9 +295,23 @@ void GraspSupervisor::tick_release_abandon(
                  calib.gripper.open_deg, calib.arm.move_time_ms,
                  StageId::kReturnHome, GraspSupervisorState::kAbandoned);
   if (state_ == GraspSupervisorState::kAbandoned) {
-    if (metrics_ != nullptr) {
-      metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
+    StatusCode retry_st = StatusCode::kOk;
+    if (last_error_ == StatusCode::kStallAbandon &&
+        grasp_angle_attempt_ < cfg_.max_grasp_angle_retries &&
+        ik_solver_->plan_safe_grasp_for_shape(
+            arm_snapshot.kin_deg, locked_target_.centroid_base, locked_target_.yaw_base_rad,
+            locked_target_.length_m, locked_target_.width_m, calib.gripper.open_deg,
+            active_angle_idx_ + 1U, pregrasp_ik_, grasp_ik_, effective_grasp_width_m_,
+            adaptive_close_deg_, active_angle_idx_, retry_st)) {
+      ++grasp_angle_attempt_;
+      last_error_ = StatusCode::kOk;
+      if (metrics_ != nullptr) metrics_->ik_successes.fetch_add(1, std::memory_order_relaxed);
+      emit_trace(now_ns, StageId::kSolveIk, StatusCode::kOk,
+                 static_cast<double>(active_angle_idx_), effective_grasp_width_m_);
+      enter_state(GraspSupervisorState::kMovePregrasp, now_ns);
+      return;
     }
+    if (metrics_ != nullptr) metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
     emit_trace(now_ns, StageId::kReleaseAbandon, last_error_);
   }
 }
