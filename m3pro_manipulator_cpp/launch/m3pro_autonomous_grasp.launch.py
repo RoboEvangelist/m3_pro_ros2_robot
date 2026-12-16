@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Single-command autonomous M3 Pro YOLO-World + 3D PointCloud pickup/place launch."""
+from __future__ import annotations
+
+import importlib.util
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration
+from launch_ros.actions import Node
+
+DEFAULT_WEIGHTS = "/home/jetson/MODELS/yoloworld/yolov8s-worldv2.pt"
+
+
+def _load_workstation_module(launch_dir: str):
+  path = os.path.join(launch_dir, "m3pro_workstation.launch.py")
+  spec = importlib.util.spec_from_file_location("m3pro_workstation_launch", path)
+  assert spec is not None and spec.loader is not None
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  return mod
+
+
+def select_autonomous_nodes(
+    pkg_share: str,
+    dry_run,
+    target_color,
+    target_prompt,
+    robot_ssh,
+    enable_yoloworld,
+    yoloworld_weights,
+    auto_home_on_start,
+    running_nodes: set[str] | None = None,
+) -> list:
+  """Combine deduplicated workstation C++ nodes with optional streamed robot bringup."""
+  ws_mod = _load_workstation_module(os.path.join(pkg_share, "launch"))
+  active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
+  actions = ws_mod.select_nodes_to_launch(pkg_share, dry_run, target_color, running_nodes=active)
+  if "/m3pro_robot_bringup" in active:
+    actions.append(LogInfo(msg="Skipping m3pro_robot_bringup: already running on ROS domain."))
+  else:
+    actions.append(Node(
+        package="m3pro_manipulator_cpp",
+        executable="m3pro_robot_bringup.py",
+        name="m3pro_robot_bringup",
+        output="screen",
+        parameters=[{
+            "robot_ssh": robot_ssh,
+            "enable_yoloworld": enable_yoloworld,
+            "yoloworld_weights": yoloworld_weights,
+            "target_prompt": target_prompt,
+            "dry_run": dry_run,
+            "auto_home_on_start": auto_home_on_start,
+        }],
+    ))
+  return actions
+
+
+def generate_launch_description() -> LaunchDescription:
+  args = [
+      DeclareLaunchArgument(
+          "dry_run", default_value="true",
+          description="When true, detects and plans IK/approach without moving hardware."),
+      DeclareLaunchArgument(
+          "target_prompt", default_value="",
+          description="Natural-language grasp prompt auto-published after bringup ready."),
+      DeclareLaunchArgument(
+          "target_color", default_value="any",
+          description="Default color fallback ('any', 'red', 'blue', 'green', 'yellow', 'orange')."),
+      DeclareLaunchArgument(
+          "robot_ssh", default_value=EnvironmentVariable("M3PRO_ROBOT_SSH", default_value=""),
+          description="SSH target (user@host) for streamed Jetson camera/power/YOLO-World bringup."),
+      DeclareLaunchArgument(
+          "enable_yoloworld", default_value="true",
+          description="When true, runs YOLO-World open-vocabulary detector on robot GPU."),
+      DeclareLaunchArgument(
+          "yoloworld_weights", default_value=DEFAULT_WEIGHTS,
+          description="Local YOLO-World weights path on the robot."),
+      DeclareLaunchArgument(
+          "auto_home_on_start", default_value="true",
+          description="Move physical arm once to init observation pose before prompting."),
+  ]
+  launch_fn = lambda _ctx: select_autonomous_nodes(
+      get_package_share_directory("m3pro_manipulator_cpp"),
+      LaunchConfiguration("dry_run"),
+      LaunchConfiguration("target_color"),
+      LaunchConfiguration("target_prompt"),
+      LaunchConfiguration("robot_ssh"),
+      LaunchConfiguration("enable_yoloworld"),
+      LaunchConfiguration("yoloworld_weights"),
+      LaunchConfiguration("auto_home_on_start"),
+  )
+  return LaunchDescription([*args, OpaqueFunction(function=launch_fn)])

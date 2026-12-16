@@ -89,7 +89,13 @@ install(TARGETS m3pro_core m3pro_ros_nodes
 )
 install(DIRECTORY include/ DESTINATION include)
 install(TARGETS arm_feedback_node block_grasp_node DESTINATION lib/${PROJECT_NAME})
-install(PROGRAMS scripts/m3pro_ctl.py scripts/m3pro_power_monitor.py DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS
+  scripts/m3pro_ctl.py
+  scripts/m3pro_power_monitor.py
+  scripts/m3pro_yoloworld_node.py
+  scripts/m3pro_robot_bringup.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 ament_export_targets(export_m3pro_core HAS_LIBRARY_TARGET)
