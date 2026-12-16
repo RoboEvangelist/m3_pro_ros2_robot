@@ -32,11 +32,17 @@ void CompliantGripperController::on_rail_power(
   if (!std::isfinite(rail_voltage_v) || rail_voltage_v <= 0.0 || p.rail_internal_resistance_ohm <= 0.0) {
     return;
   }
+  constexpr double kPreRefVAlpha = 0.30;
   const double clean_soc = (std::isfinite(soc_current_a) && soc_current_a > 0.0) ? soc_current_a : 0.0;
-  latest_comp_v_ = rail_voltage_v + p.rail_internal_resistance_ohm * clean_soc;
+  const double v_comp = rail_voltage_v + p.rail_internal_resistance_ohm * clean_soc;
   const uint64_t stale_ns = static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
+  if (!has_rail_ref_ && last_rail_ns_ > 0 && now_ns >= last_rail_ns_ && (now_ns - last_rail_ns_) <= stale_ns) {
+    latest_comp_v_ = kPreRefVAlpha * v_comp + (1.0 - kPreRefVAlpha) * latest_comp_v_;
+  } else {
+    latest_comp_v_ = v_comp;
+  }
   if (has_rail_ref_) {
-    const double inst_a = std::max(0.0, (rail_ref_v_ - latest_comp_v_) / p.rail_internal_resistance_ohm);
+    const double inst_a = std::max(0.0, (rail_ref_v_ - v_comp) / p.rail_internal_resistance_ohm);
     sag_raw_a_ = inst_a;
     if (!has_sag_ema_ || now_ns < last_rail_ns_ || (now_ns - last_rail_ns_) > stale_ns) {
       sag_load_a_ = inst_a;

@@ -54,8 +54,8 @@ TEST(CompliantGripperTest, ContactAngleAndVirtualSpringCapScaleWithObjectWidth) 
   EXPECT_LT(med.contact_deg(), thin.contact_deg());
   EXPECT_LT(wide.max_target_deg(), med.max_target_deg());
   EXPECT_LT(med.max_target_deg(), thin.max_target_deg());
-  EXPECT_NEAR(wide.max_target_deg(), 92.7, 0.5);
-  EXPECT_NEAR(med.max_target_deg(), 125.8, 0.5);
+  EXPECT_NEAR(wide.max_target_deg(), 91.7, 0.5);
+  EXPECT_NEAR(med.max_target_deg(), 124.8, 0.5);
   EXPECT_DOUBLE_EQ(thin.max_target_deg(), kin->calibration().gripper.max_close_deg);
 }
 

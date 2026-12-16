@@ -26,7 +26,7 @@ class MockDetector final : public m3pro::core::IBlockDetector2D {
       const m3pro::core::ColorId color, m3pro::core::FixedVec<m3pro::core::Detection2D, 16>& out,
       const bool) noexcept override {
     out.clear();
-    out.try_push(m3pro::core::Detection2D{color, 290, 210, 350, 270, 320.0f, 240.0f, 3600, 1.0f, 0});
+    out.try_push(m3pro::core::Detection2D{color, 290, 330, 350, 390, 320.0f, 360.0f, 3600, 1.0f, 0});
     return true;
   }
 };
@@ -119,7 +119,7 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   pub_cinfo->publish(cinfo);
   pub_dinfo->publish(dinfo);
 
-  // 160 mm optical depth keeps projected block (with grasp_x_offset_m) inside reach <= 0.275 m.
+  // 180 mm depth at v=360 projects to r=0.2425 m, pre_z=0.2279 m inside reach <= 0.252 m.
   sensor_msgs::msg::Image dimg;
   dimg.width = 640;
   dimg.height = 400;
@@ -127,8 +127,8 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   dimg.encoding = "16UC1";
   dimg.data.resize(640 * 400 * 2);
   for (std::size_t i = 0; i < 640 * 400; ++i) {
-    dimg.data[i * 2 + 0] = 160 & 0xFF;
-    dimg.data[i * 2 + 1] = (160 >> 8) & 0xFF;
+    dimg.data[i * 2 + 0] = 180 & 0xFF;
+    dimg.data[i * 2 + 1] = (180 >> 8) & 0xFF;
   }
   pub_depth->publish(dimg);
 
@@ -138,7 +138,7 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   cimg.step = 640 * 3;
   cimg.encoding = "bgr8";
   cimg.data.assign(640 * 480 * 3, 20);
-  for (int y = 210; y < 270; ++y) {
+  for (int y = 330; y < 390; ++y) {
     for (int x = 280; x < 360; ++x) {
       cimg.data[(static_cast<std::size_t>(y) * 640 + x) * 3 + 1] = 220;
     }
@@ -173,7 +173,7 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   EXPECT_TRUE(fb_node->last_safety_report().safe);
 
   std_msgs::msg::Int16MultiArray box;
-  box.data = {280, 210, 360, 270};
+  box.data = {280, 330, 360, 390};
   pub_corner->publish(box);
   exec.spin_some();
   pr.data = "abort";

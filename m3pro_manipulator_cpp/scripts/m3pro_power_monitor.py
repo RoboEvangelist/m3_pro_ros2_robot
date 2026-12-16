@@ -30,7 +30,7 @@ class RailLoadEstimator:
       self,
       rail_resistance_ohm: float = 0.14,
       baseline_alpha: float = 0.03,
-      freeze_delta_v: float = 0.018,
+      freeze_delta_v: float = 0.007,
       max_freeze_ticks: int = 100,
       load_ema_alpha: float = 0.35,
   ) -> None:
@@ -84,7 +84,7 @@ class PowerMonitorNode(Node):
         "hwmon_current_ma_path", "/sys/class/hwmon/hwmon1/curr1_input").value)
     r_ohm = float(self.declare_parameter("rail_internal_resistance_ohm", 0.14).value)
     b_alpha = float(self.declare_parameter("baseline_tracking_alpha", 0.03).value)
-    freeze_dv = float(self.declare_parameter("baseline_freeze_delta_v", 0.018).value)
+    freeze_dv = float(self.declare_parameter("baseline_freeze_delta_v", 0.007).value)
     max_freeze_sec = float(self.declare_parameter("baseline_max_freeze_sec", 0.9).value)
     ema_alpha = float(self.declare_parameter("load_ema_alpha", 0.35).value)
     rail_topic = str(self.declare_parameter("rail_voltage_topic", "/m3pro/rail_voltage_v").value)

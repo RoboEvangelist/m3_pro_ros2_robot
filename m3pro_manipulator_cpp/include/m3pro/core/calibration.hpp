@@ -110,8 +110,8 @@ struct GripperCalibrationParams {
 
 struct WorkspaceParams {
   double min_reach_r_m{0.13};
-  double max_reach_r_m{0.29};
-  double sweet_spot_x_m{0.195};
+  double max_reach_r_m{0.252};
+  double sweet_spot_x_m{0.200};
   double sweet_spot_y_tol_m{0.035};
   double min_grasp_z_m{0.012};
   double max_grasp_z_m{0.28};
@@ -131,8 +131,8 @@ struct BaseApproachParams {
   double max_wz_rps{0.35};
   double max_accel_linear_mps2{0.25};
   double max_accel_angular_rps2{0.80};
-  double x_tol_m{0.025};
-  double y_tol_m{0.030};
+  double x_tol_m{0.018};
+  double y_tol_m{0.022};
   double yaw_tol_rad{0.12};
   int64_t target_lost_timeout_ms{1500};
   int64_t approach_timeout_ms{20000};
@@ -153,7 +153,7 @@ struct CompliantGripperParams {
   // Degrees outside geometric object surface where fast pre-close switches to slow stepping.
   double pre_contact_clearance_deg{6.0};
   // Virtual-spring compliance cap: max squeeze degrees past surface contact (F_max / k_jaw).
-  double max_compliance_squeeze_deg{23.0};
+  double max_compliance_squeeze_deg{22.0};
   double nominal_step_deg{3.0};
   double min_step_deg{1.0};
   // Elastic relief degrees backed off upon reaching target grip current or hard stall.
@@ -163,7 +163,7 @@ struct CompliantGripperParams {
   int64_t step_period_ms{160};
   int64_t step_settle_ms{150};
   // Target steady-state servo load current (A) where closing stops (object gripped).
-  double target_grip_current_a{0.095};
+  double target_grip_current_a{0.085};
   // Hard stall over-current threshold (A) triggering immediate stall_backoff_deg relief.
   double max_stall_current_a{0.30};
   // Effective 3S battery + harness DC resistance (Ohm) converting compensated sag to Amps.
