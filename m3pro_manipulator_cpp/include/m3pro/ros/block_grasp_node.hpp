@@ -10,6 +10,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int16_multi_array.hpp>
@@ -23,6 +24,7 @@
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
 #include "m3pro/core/perception_3d.hpp"
+#include "m3pro/core/pointcloud_detector.hpp"
 #include "m3pro/ros/ros_command_sink.hpp"
 
 namespace m3pro::ros {
@@ -54,6 +56,14 @@ class BlockGraspNode final : public rclcpp::Node {
   void on_prompt(const std_msgs::msg::String& msg);
   void on_corner_xy(const std_msgs::msg::Int16MultiArray& msg);
   bool build_depth_view(m3pro::core::DepthImageView& view) const noexcept;
+  bool build_pointcloud_view(
+      const sensor_msgs::msg::PointCloud2& msg, m3pro::core::PointCloud2View& view) const noexcept;
+  bool select_best_cluster(
+      const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
+                                  m3pro::core::PointCloudClusterDetector3D::kMaxClusters>& cands,
+      uint64_t now_ns,
+      m3pro::core::BlockMeasurement3D& out) const noexcept;
+  void on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, bool is_primary);
   void on_color_image(const sensor_msgs::msg::Image& msg);
   void publish_block_measurement(const m3pro::core::BlockMeasurement3D& m);
   void on_control_tick();
@@ -69,18 +79,26 @@ class BlockGraspNode final : public rclcpp::Node {
 
   std::unique_ptr<m3pro::core::IBlockDetector2D> detector_{};
   std::unique_ptr<m3pro::core::DepthPoseEstimator3D> pose_estimator_{};
+  std::unique_ptr<m3pro::core::PointCloudClusterDetector3D> pc_detector_{};
   std::unique_ptr<m3pro::core::GraspSupervisor> supervisor_{};
 
   m3pro::core::CameraIntrinsics color_intr_{};
   m3pro::core::CameraIntrinsics depth_intr_{};
   m3pro::core::ArmConfigurationSnapshot arm_snap_{};
   m3pro::core::FixedVec<m3pro::core::Detection2D, 16> det_buf_{};
+  m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
+                        m3pro::core::PointCloudClusterDetector3D::kMaxClusters>
+      pc_clusters_{};
   m3pro::core::BlockMeasurement3D latest_meas_{};
+  m3pro::core::BlockMeasurement3D last_tracked_meas_{};
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};
   double latest_soc_a_{0.0};
   uint64_t measurement_stale_ns_{0};
+  uint64_t last_primary_pc_ns_{0};
+  uint64_t last_pc_rx_ns_{0};
+  uint64_t external_bbox_stamp_ns_{0};
   m3pro::core::Detection2D external_bbox_{};
   sensor_msgs::msg::Image::SharedPtr latest_depth_msg_{};
 
@@ -99,6 +117,8 @@ class BlockGraspNode final : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr depth_info_sub_{};
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_{};
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr color_sub_{};
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pc_sub_{};
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pc_fallback_sub_{};
   rclcpp::Subscription<arm_msgs::msg::ArmJoints>::SharedPtr arm6_sub_{};
   rclcpp::Subscription<arm_msgs::msg::ArmJoint>::SharedPtr arm1_sub_{};
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr prompt_sub_{};

@@ -25,8 +25,126 @@ bool BlockGraspNode::build_depth_view(m3pro::core::DepthImageView& view) const n
   return false;
 }
 
+bool BlockGraspNode::build_pointcloud_view(
+    const sensor_msgs::msg::PointCloud2& msg, m3pro::core::PointCloud2View& view) const noexcept {
+  view = m3pro::core::PointCloud2View{};
+  const uint32_t row_step = (msg.row_step > 0U) ? msg.row_step : (msg.width * msg.point_step);
+  if (msg.width == 0U || msg.height == 0U ||
+      msg.data.size() < static_cast<std::size_t>(msg.height) * row_step) {
+    return false;
+  }
+  view.data = msg.data.data();
+  view.width = msg.width;
+  view.height = msg.height;
+  view.point_step = msg.point_step;
+  view.row_step = row_step;
+  view.is_bigendian = msg.is_bigendian;
+  for (const auto& f : msg.fields) {
+    const bool f32 = (f.datatype == sensor_msgs::msg::PointField::FLOAT32);
+    if (f.name == "x" && f32) {
+      view.x_offset = static_cast<int32_t>(f.offset);
+    } else if (f.name == "y" && f32) {
+      view.y_offset = static_cast<int32_t>(f.offset);
+    } else if (f.name == "z" && f32) {
+      view.z_offset = static_cast<int32_t>(f.offset);
+    } else if ((f.name == "rgb" || f.name == "rgba") &&
+               (f32 || f.datatype == sensor_msgs::msg::PointField::UINT32 ||
+                f.datatype == sensor_msgs::msg::PointField::INT32)) {
+      view.rgb_offset = static_cast<int32_t>(f.offset);
+      view.has_rgb = true;
+    }
+  }
+  return view.valid();
+}
+
+bool BlockGraspNode::select_best_cluster(
+    const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
+                                m3pro::core::PointCloudClusterDetector3D::kMaxClusters>& cands,
+    const uint64_t now_ns,
+    m3pro::core::BlockMeasurement3D& out) const noexcept {
+  const auto& cal = kin_->calibration();
+  const bool track_fresh = last_tracked_meas_.valid && (now_ns >= last_tracked_meas_.stamp_ns) &&
+                           ((now_ns - last_tracked_meas_.stamp_ns) < measurement_stale_ns_);
+  const bool track_active =
+      (supervisor_->state() != m3pro::core::GraspSupervisorState::kIdle) && track_fresh;
+  double best_gated_score = 1e9;
+  int best_gated_idx = -1;
+  double best_free_score = 1e9;
+  int best_free_idx = -1;
+  for (std::size_t i = 0; i < cands.size(); ++i) {
+    const auto& c = cands[i];
+    if (!c.valid || c.width_m > cal.gripper.max_aperture_m) {
+      continue;
+    }
+    if (track_active) {
+      const double jump_m = (c.centroid_base - last_tracked_meas_.centroid_base).norm();
+      if (jump_m <= cal.pointcloud.track_jump_gate_m && jump_m < best_gated_score) {
+        best_gated_score = jump_m;
+        best_gated_idx = static_cast<int>(i);
+      }
+    }
+    const double free_score =
+        std::hypot(c.centroid_base.x() - cal.workspace.sweet_spot_x_m, c.centroid_base.y());
+    if (free_score < best_free_score) {
+      best_free_score = free_score;
+      best_free_idx = static_cast<int>(i);
+    }
+  }
+  if (best_gated_idx >= 0) {
+    out = cands[static_cast<std::size_t>(best_gated_idx)];
+    return true;
+  }
+  if (!track_active && best_free_idx >= 0) {
+    out = cands[static_cast<std::size_t>(best_free_idx)];
+    return true;
+  }
+  return false;
+}
+
+void BlockGraspNode::on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, const bool is_primary) {
+  const uint64_t t_start = steady_now_ns();
+  if (!pc_detector_) {
+    return;
+  }
+  if (is_primary) {
+    last_primary_pc_ns_ = t_start;
+  } else if (last_primary_pc_ns_ != 0U && (t_start - last_primary_pc_ns_) < measurement_stale_ns_) {
+    return;
+  }
+  last_pc_rx_ns_ = t_start;
+  m3pro::core::PointCloud2View pc_view;
+  if (!build_pointcloud_view(msg, pc_view)) {
+    return;
+  }
+  estimator_->snapshot(t_start, arm_snap_);
+  const bool bbox_fresh =
+      has_external_bbox_ && ((t_start - external_bbox_stamp_ns_) <= measurement_stale_ns_);
+  const m3pro::core::Detection2D* const roi_ptr = bbox_fresh ? &external_bbox_ : nullptr;
+  const m3pro::core::ColorId query =
+      (roi_ptr != nullptr)
+          ? m3pro::core::ColorId::kAny
+          : ((supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle)
+                 ? active_color_
+                 : supervisor_->target_color());
+  if (pc_detector_->detect_clusters(
+          pc_view, color_intr_, arm_snap_, query, roi_ptr, t_start, supervisor_->trace_id(),
+          pc_clusters_)) {
+    m3pro::core::BlockMeasurement3D chosen{};
+    if (select_best_cluster(pc_clusters_, t_start, chosen)) {
+      latest_meas_ = chosen;
+      last_tracked_meas_ = chosen;
+      publish_block_measurement(latest_meas_);
+    }
+  }
+  metrics_->frames_processed.fetch_add(1, std::memory_order_relaxed);
+  metrics_->record_frame_latency(steady_now_ns() - t_start);
+}
+
 void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
   const uint64_t t_start = steady_now_ns();
+  if (last_pc_rx_ns_ != 0U && (t_start - last_pc_rx_ns_) < measurement_stale_ns_) {
+    return;
+  }
   const bool is_rgb = (msg.encoding == "rgb8");
   if (!is_rgb && msg.encoding != "bgr8") {
     return;
@@ -151,6 +269,7 @@ void BlockGraspNode::on_control_tick() {
         supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle) {
       has_external_bbox_ = false;
+      last_tracked_meas_.valid = false;
     }
   }
 }

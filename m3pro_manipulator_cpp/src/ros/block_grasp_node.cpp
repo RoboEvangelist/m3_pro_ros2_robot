@@ -74,6 +74,8 @@ BlockGraspNode::BlockGraspNode(
   }
   pose_estimator_ = std::make_unique<m3pro::core::DepthPoseEstimator3D>();
   pose_estimator_->init(kin_, tracer_, metrics_);
+  pc_detector_ = std::make_unique<m3pro::core::PointCloudClusterDetector3D>();
+  pc_detector_->init(kin_, tracer_, metrics_);
   supervisor_ = std::make_unique<m3pro::core::GraspSupervisor>();
 
   block_pose_msg_.header.frame_id = "base_link";
@@ -107,6 +109,12 @@ BlockGraspNode::BlockGraspNode(
   color_sub_ = create_subscription<sensor_msgs::msg::Image>(
       decl_str("color_image_topic", "/camera/color/image_raw"), sensor_qos,
       [this](const sensor_msgs::msg::Image::SharedPtr msg) { on_color_image(*msg); });
+  pc_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+      decl_str("pointcloud_topic", "/camera/depth_registered/points"), sensor_qos,
+      [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, true); });
+  pc_fallback_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+      decl_str("fallback_pointcloud_topic", "/camera/depth/points"), sensor_qos,
+      [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, false); });
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
       arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
   arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
@@ -180,10 +188,16 @@ void BlockGraspNode::on_arm1(const arm_msgs::msg::ArmJoint& msg) {
 void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
   const uint64_t t_now = steady_now_ns();
   has_external_bbox_ = false;
+  last_tracked_meas_.valid = false;
   if (m3pro::core::contains_ascii_icase(msg.data, "abort") ||
       m3pro::core::contains_ascii_icase(msg.data, "stop") ||
       m3pro::core::contains_ascii_icase(msg.data, "cancel")) {
     supervisor_->abort(t_now);
+    return;
+  }
+  if (m3pro::core::contains_ascii_icase(msg.data, "put down") ||
+      m3pro::core::contains_ascii_icase(msg.data, "place")) {
+    supervisor_->start_place_only(t_now);
     return;
   }
   active_color_ = m3pro::core::color_id_from_text(msg.data);
@@ -195,6 +209,7 @@ void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
   if (msg.data.size() < kCornerArrayMinLen) {
     return;
   }
+  const uint64_t t_now = steady_now_ns();
   external_bbox_ = m3pro::core::Detection2D{};
   external_bbox_.x1 = std::min<int>(msg.data[0], msg.data[2]);
   external_bbox_.y1 = std::min<int>(msg.data[1], msg.data[3]);
@@ -206,8 +221,12 @@ void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
       std::max(1, external_bbox_.x2 - external_bbox_.x1) *
       std::max(1, external_bbox_.y2 - external_bbox_.y1));
   external_bbox_.confidence = 1.0f;
+  external_bbox_stamp_ns_ = t_now;
   has_external_bbox_ = true;
-  supervisor_->start_grasp(m3pro::core::ColorId::kAny, steady_now_ns());
+  if (supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle) {
+    last_tracked_meas_.valid = false;
+    supervisor_->start_grasp(m3pro::core::ColorId::kAny, t_now);
+  }
 }
 
 }  // namespace m3pro::ros

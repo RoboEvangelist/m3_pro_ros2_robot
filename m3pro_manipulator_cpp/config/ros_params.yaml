@@ -27,6 +27,8 @@ m3pro_block_grasp_node:
     depth_info_topic: "/camera/depth/camera_info"
     color_image_topic: "/camera/color/image_raw"
     depth_image_topic: "/camera/depth/image_raw"
+    pointcloud_topic: "/camera/depth_registered/points"
+    fallback_pointcloud_topic: "/camera/depth/points"
     prompt_topic: "/grasp_prompt"
     corner_xy_topic: "/corner_xy"
     gripper_load_topic: "/m3pro/gripper_load_amps"
