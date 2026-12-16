@@ -63,7 +63,8 @@ void GraspSupervisor::stop_base() noexcept {
 
 void GraspSupervisor::restore_init_if_observing() noexcept {
   if (cfg_.dry_run || !approach_observe_sent_ ||
-      (state_ != GraspSupervisorState::kApproachBase &&
+      (state_ != GraspSupervisorState::kAcquireTarget &&
+       state_ != GraspSupervisorState::kApproachBase &&
        state_ != GraspSupervisorState::kSettleRemeasure) ||
       kin_ == nullptr || !kin_->initialized() || arm_sink_ == nullptr) {
     return;

@@ -109,7 +109,8 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
     if (sup.state() == GraspSupervisorState::kApproachBase) {
       saw_approach = true;
       for (const auto& cmd : arm_sink->commands) {
-        if (cmd.joints_deg[1] == 120 && cmd.joints_deg[3] == 0) {
+        if (cmd.joints_deg[1] == static_cast<int16_t>(cal.value.arm.approach_observe_kin_deg[1]) &&
+            cmd.joints_deg[3] == static_cast<int16_t>(cal.value.arm.approach_observe_kin_deg[3])) {
           saw_approach_observe = true;
         }
       }
@@ -249,4 +250,44 @@ TEST(GraspControllerTest, AutoPlaceSequenceAndStartPlaceOnlyCompleteSafely) {
     sup.tick(now_ns, snap, nullptr, false);
   }
   EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+}
+
+TEST(GraspControllerTest, AcquireTargetAutomaticallySearchesCloseZoneAndGrasps) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>();
+  ik->init(kin, guard);
+  uint64_t now_ns = 3'000'000'000ULL;
+  const auto est = std::make_shared<ArmStateEstimator>();
+  est->init(kin, now_ns);
+  const auto arm_sink = std::make_shared<MockArmSink>(est, &now_ns);
+  const auto base_sink = std::make_shared<MockBaseSink>();
+  GraspSupervisorConfig cfg; cfg.dry_run = false;
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, arm_sink, base_sink, std::make_shared<NullTracer>(),
+           std::make_shared<PipelineMetrics>(), cfg);
+  sup.start_grasp(ColorId::kRed, now_ns);
+
+  ArmConfigurationSnapshot snap;
+  bool pitched_down = false;
+  for (int step = 0; step < 360 && sup.state() != GraspSupervisorState::kSucceeded &&
+                     sup.state() != GraspSupervisorState::kFailed; ++step) {
+    now_ns += 50'000'000ULL;
+    ASSERT_TRUE(est->snapshot(now_ns, snap));
+    if (!arm_sink->commands.empty() &&
+        arm_sink->commands.front().joints_deg[1] ==
+            static_cast<int16_t>(cal.value.arm.approach_observe_kin_deg[1])) {
+      pitched_down = true;
+    }
+    const auto meas = make_block(Eigen::Vector3d(0.182, -0.022, 0.026), -0.14, now_ns);
+    const BlockMeasurement3D* const mptr = (pitched_down && !snap.is_moving) ? &meas : nullptr;
+    sup.tick(now_ns, snap, mptr, true);
+  }
+  EXPECT_TRUE(pitched_down);
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+  EXPECT_EQ(base_sink->nonzero_count, 0);
 }

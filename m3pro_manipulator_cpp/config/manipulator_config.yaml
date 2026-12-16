@@ -27,7 +27,7 @@ arm:
   init_kin_deg: [90.0, 130.0, 0.0, 5.0, 90.0]
   # Steeper 60-deg downward pitch (Yahboom detect_joints) used during base approach
   # so close floor objects stay centered inside both depth and color vertical FOVs.
-  approach_observe_kin_deg: [90.0, 120.0, 0.0, 0.0, 90.0]
+  approach_observe_kin_deg: [90.0, 115.0, 0.0, 0.0, 90.0]
   use_approach_observe_posture: true
   approach_observe_max_x_m: 0.34
   # Forward-safe post-grasp lift posture (avoids rear screen at x <= -0.062 m).
@@ -61,7 +61,7 @@ workspace:
   # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
   min_reach_r_m: 0.13
   max_reach_r_m: 0.258
-  sweet_spot_x_m: 0.215
+  sweet_spot_x_m: 0.220
   sweet_spot_y_tol_m: 0.035
   min_grasp_z_m: 0.012
   max_grasp_z_m: 0.28
@@ -72,16 +72,16 @@ workspace:
   grasp_z_offset_m: -0.006
 
 base_approach:
-  kp_x: 0.75
+  kp_x: 0.55
   kp_y: 0.45
   kp_yaw: 0.70
   max_vx_mps: 0.12
   max_vy_mps: 0.10
   max_wz_rps: 0.35
-  max_accel_linear_mps2: 0.25
+  max_accel_linear_mps2: 0.40
   max_accel_angular_rps2: 0.80
-  x_tol_m: 0.014
-  y_tol_m: 0.010
+  x_tol_m: 0.022
+  y_tol_m: 0.030
   yaw_tol_rad: 0.12
   target_lost_timeout_ms: 1500
   approach_timeout_ms: 20000
@@ -99,8 +99,8 @@ detector:
     yellow:
       - [20, 80, 80, 34, 255, 255]
     red:
-      - [0, 115, 100, 10, 255, 255]
-      - [170, 115, 100, 179, 255, 255]
+      - [0, 85, 65, 10, 255, 255]
+      - [165, 85, 65, 179, 255, 255]
     blue:
       - [85, 70, 40, 130, 255, 255]
     orange:

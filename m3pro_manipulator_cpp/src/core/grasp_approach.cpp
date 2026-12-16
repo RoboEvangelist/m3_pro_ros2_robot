@@ -110,13 +110,41 @@ void GraspSupervisor::tick_acquire_target(
     const BlockMeasurement3D* latest_measurement) noexcept {
   // Initial lock and post-settle detection allow 3x the tracking-lost window before failing.
   constexpr int64_t kAcquireLostTimeoutMult = 3;
+  constexpr int64_t kPostPitchTimeoutMult = 2;
+  constexpr int16_t kMaxObservePitchMoveMs = 1000;
   const CalibrationConfig& calib = kin_->calibration();
+  if (approach_observe_sent_ && arm_snapshot.is_moving) {
+    last_valid_meas_ns_ = now_ns;
+    return;
+  }
   if (latest_measurement != nullptr && latest_measurement->valid) {
     last_valid_meas_ns_ = now_ns;
-  } else if (static_cast<int64_t>(state_elapsed_ms) >
-             calib.base_approach.target_lost_timeout_ms * kAcquireLostTimeoutMult) {
-    fail(StatusCode::kNoDetection, now_ns);
-    return;
+  } else {
+    const uint64_t lost_ms =
+        (now_ns >= last_valid_meas_ns_) ? ((now_ns - last_valid_meas_ns_) / kMsToNs) : 0ULL;
+    if (!approach_observe_sent_ && !cfg_.dry_run && calib.arm.use_approach_observe_posture &&
+        static_cast<int64_t>(lost_ms) >= calib.base_approach.target_lost_timeout_ms) {
+      const bool safe =
+          (guard_ == nullptr) ||
+          guard_->check_trajectory(*kin_, arm_snapshot.kin_deg, arm_snapshot.gripper.wire_deg,
+                                   calib.arm.approach_observe_kin_deg, calib.gripper.open_deg).safe;
+      if (safe && arm_sink_ != nullptr) {
+        const int16_t obs_ms = std::min<int16_t>(calib.arm.move_time_ms, kMaxObservePitchMoveMs);
+        arm_sink_->send_arm6_wire(
+            kin_to_wire(calib.arm.approach_observe_kin_deg, calib.gripper.open_deg, obs_ms));
+      }
+      approach_observe_sent_ = true;
+      last_valid_meas_ns_ = now_ns;
+      return;
+    }
+    const int64_t acquire_timeout_ms =
+        calib.base_approach.target_lost_timeout_ms *
+        (approach_observe_sent_ ? kPostPitchTimeoutMult : kAcquireLostTimeoutMult);
+    if (static_cast<int64_t>(lost_ms) > acquire_timeout_ms ||
+        static_cast<int64_t>(state_elapsed_ms) > calib.base_approach.approach_timeout_ms) {
+      fail(StatusCode::kNoDetection, now_ns);
+      return;
+    }
   }
   bool reachable = false;
   if (!try_lock_and_plan(now_ns, arm_snapshot, latest_measurement, reachable)) {
