@@ -166,6 +166,16 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
     sup.tick(now_ns, snap, &meas, true);
   }
   EXPECT_EQ(sup.state(), GraspSupervisorState::kApproachBase);
+  EXPECT_TRUE(arm_sink->commands.empty());
+  for (int step = 0; step < 2; ++step) {
+    now_ns += 50'000'000ULL;
+    ASSERT_TRUE(est->snapshot(now_ns, snap));
+    const auto meas = make_block(Eigen::Vector3d(0.32, 0.0, 0.03), 0.0, now_ns);
+    sup.tick(now_ns, snap, (step == 0) ? &meas : nullptr, true);
+  }
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kApproachBase);
+  EXPECT_FALSE(arm_sink->commands.empty());
+  EXPECT_DOUBLE_EQ(base_sink->twists.back().vx, 0.0);
   sup.abort(now_ns + 50'000'000ULL);
   EXPECT_EQ(sup.state(), GraspSupervisorState::kIdle);
   EXPECT_DOUBLE_EQ(base_sink->twists.back().vx, 0.0);

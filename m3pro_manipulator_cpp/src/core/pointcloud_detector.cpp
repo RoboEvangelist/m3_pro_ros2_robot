@@ -94,12 +94,14 @@ bool PointCloudClusterDetector3D::prepare_foreground(
     double& z_floor_out,
     std::size_t& n_touched_out) noexcept {
   constexpr std::size_t kMinFloorSamples = 16U;
+  constexpr double kMinFloorSearchHalfBandM = 0.040;
   n_touched_out = 0;
   if (kin_ == nullptr || !kin_->initialized() || !cloud.valid() || !kin_->calibration().pointcloud.enabled) {
     return false;
   }
   const CalibrationConfig& calib = kin_->calibration();
   const PointCloudParams& pc = calib.pointcloud;
+  const double floor_band_m = std::max(pc.min_object_height_m, kMinFloorSearchHalfBandM);
 
   samples_.clear();
   floor_z_samples_.clear();
@@ -129,7 +131,7 @@ bool PointCloudClusterDetector3D::prepare_foreground(
           std::fabs(p_base.y()) > pc.max_abs_y_base_m) {
         continue;
       }
-      if (std::fabs(p_base.z() - calib.floor_z_m) <= pc.min_object_height_m) {
+      if (std::fabs(p_base.z() - calib.floor_z_m) <= floor_band_m) {
         floor_z_samples_.try_push(p_base.z());
       }
       uint8_t cmask = 0;
@@ -150,8 +152,8 @@ bool PointCloudClusterDetector3D::prepare_foreground(
     const std::size_t mid = floor_z_samples_.size() / 2;
     std::nth_element(floor_z_samples_.begin(), floor_z_samples_.begin() + mid, floor_z_samples_.end());
     z_floor = std::clamp(
-        floor_z_samples_[mid], calib.floor_z_m - pc.min_object_height_m,
-        calib.floor_z_m + pc.min_object_height_m);
+        floor_z_samples_[mid], calib.floor_z_m - floor_band_m,
+        calib.floor_z_m + floor_band_m);
   }
 
   const double cell_m = std::max(

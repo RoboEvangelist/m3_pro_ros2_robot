@@ -29,6 +29,7 @@ arm:
   # so close floor objects stay centered inside both depth and color vertical FOVs.
   approach_observe_kin_deg: [90.0, 120.0, 0.0, 0.0, 90.0]
   use_approach_observe_posture: true
+  approach_observe_max_x_m: 0.34
   # Forward-safe post-grasp lift posture (avoids rear screen at x <= -0.062 m).
   lift_kin_deg: [90.0, 135.0, 15.0, 20.0, 90.0]
   kin_min_deg: [0.0, 0.0, 0.0, 0.0, 0.0]

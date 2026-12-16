@@ -141,9 +141,16 @@ void GraspSupervisor::tick_approach_base(
     const uint64_t now_ns, const uint64_t state_elapsed_ms, const double dt_s,
     const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement) noexcept {
+  constexpr int16_t kMaxObservePitchMoveMs = 1000;
   const CalibrationConfig& calib = kin_->calibration();
   if (static_cast<int64_t>(state_elapsed_ms) > calib.base_approach.approach_timeout_ms) {
     fail(StatusCode::kTimeout, now_ns);
+    return;
+  }
+  // Pause base drive and lost-target timer while wrist camera pitches to close-range posture.
+  if (approach_observe_sent_ && arm_snapshot.is_moving) {
+    last_valid_meas_ns_ = now_ns;
+    stop_base();
     return;
   }
   if (latest_measurement == nullptr || !latest_measurement->valid) {
@@ -167,15 +174,19 @@ void GraspSupervisor::tick_approach_base(
     enter_state(GraspSupervisorState::kSettleRemeasure, now_ns);
     return;
   }
-  if (!approach_observe_sent_ && !cfg_.dry_run && calib.arm.use_approach_observe_posture) {
+  if (!approach_observe_sent_ && !cfg_.dry_run && calib.arm.use_approach_observe_posture &&
+      latest_measurement->centroid_base.x() <= calib.arm.approach_observe_max_x_m) {
     const bool safe = (guard_ == nullptr) ||
                       guard_->check_trajectory(*kin_, arm_snapshot.kin_deg, arm_snapshot.gripper.wire_deg,
                                                calib.arm.approach_observe_kin_deg, calib.gripper.open_deg).safe;
     if (safe && arm_sink_ != nullptr) {
+      const int16_t obs_ms = std::min<int16_t>(calib.arm.move_time_ms, kMaxObservePitchMoveMs);
       arm_sink_->send_arm6_wire(
-          kin_to_wire(calib.arm.approach_observe_kin_deg, calib.gripper.open_deg, calib.arm.move_time_ms));
+          kin_to_wire(calib.arm.approach_observe_kin_deg, calib.gripper.open_deg, obs_ms));
     }
     approach_observe_sent_ = true;
+    stop_base();
+    return;
   }
   last_twist_ = compute_approach_twist(*latest_measurement, dt_s);
   if (base_sink_ != nullptr) base_sink_->send_cmd_vel(last_twist_);

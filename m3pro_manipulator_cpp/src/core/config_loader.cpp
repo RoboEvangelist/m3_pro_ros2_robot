@@ -103,6 +103,7 @@ bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
     return false;
   }
   read_opt(arm, "use_approach_observe_posture", out.use_approach_observe_posture);
+  read_opt(arm, "approach_observe_max_x_m", out.approach_observe_max_x_m);
   read_opt(arm, "max_slew_deg_per_sec", out.max_slew_deg_per_sec);
   if (const YAML::Node mids = arm["servo_mid_pulses"]) {
     if (!mids.IsSequence() || mids.size() != kNumWireServos) return false;

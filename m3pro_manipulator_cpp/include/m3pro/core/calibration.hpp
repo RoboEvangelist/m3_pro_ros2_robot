@@ -79,6 +79,7 @@ struct ArmCalibrationParams {
   JointArray5 init_kin_deg{kDefaultInitKinDeg};
   JointArray5 approach_observe_kin_deg{90.0, 120.0, 0.0, 0.0, 90.0};
   bool use_approach_observe_posture{true};
+  double approach_observe_max_x_m{0.34};
   JointArray5 lift_kin_deg{90.0, 135.0, 15.0, 20.0, 90.0};
   JointArray5 kin_min_deg{};
   JointArray5 kin_max_deg{kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg};

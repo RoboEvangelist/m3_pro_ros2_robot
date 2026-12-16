@@ -47,7 +47,8 @@ Status CalibrationConfig::validate() const noexcept {
           StatusCode::kValidationFailed, "Configured posture outside joint limits");
     }
   }
-  if (arm.max_slew_deg_per_sec <= 0.0 || arm.move_time_ms <= 0 || arm.gripper_time_ms <= 0) {
+  if (arm.max_slew_deg_per_sec <= 0.0 || arm.move_time_ms <= 0 || arm.gripper_time_ms <= 0 ||
+      !std::isfinite(arm.approach_observe_max_x_m) || arm.approach_observe_max_x_m <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid arm timing or slew rate");
   }
   if (gripper.min_deg >= gripper.max_deg || gripper.open_deg < gripper.min_deg ||
