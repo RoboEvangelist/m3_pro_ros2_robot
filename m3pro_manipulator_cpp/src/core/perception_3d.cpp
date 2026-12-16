@@ -139,7 +139,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
   const auto& active_pts = (fg_pts_base_.size() >= kMinValidDepthSamples) ? fg_pts_base_ : pts_base_;
   if (!summarize_cluster_3d(
           *kin_, std::span<const Eigen::Vector3d>(active_pts.data(), active_pts.size()),
-          z_scratch_, out)) {
+          z_scratch_, out, calib.floor_z_m)) {
     return false;
   }
 
@@ -166,9 +166,12 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
     const M3ProKinematics& kin,
     const std::span<const Eigen::Vector3d> pts_base,
     FixedVec<double, 2048>& z_scratch,
-    BlockMeasurement3D& out) noexcept {
+    BlockMeasurement3D& out,
+    const double z_floor_m) noexcept {
   constexpr std::size_t kTopZNum = 9;
   constexpr std::size_t kTopZDen = 10;
+  constexpr std::size_t kBoundTrimDen = 20U;
+  constexpr double kFloorAnchorMaxMinZFrac = 0.5;
   constexpr double kInitProjBound = 1e9;
   constexpr double kMinExtentEpsM = 1e-4;
   if (pts_base.empty() || !kin.initialized()) {
@@ -176,9 +179,11 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
   }
   const CalibrationConfig& calib = kin.calibration();
   Eigen::Vector3d mean_base = Eigen::Vector3d::Zero();
+  double min_z = kInitProjBound;
   z_scratch.clear();
   for (std::size_t i = 0; i < pts_base.size(); ++i) {
     mean_base += pts_base[i];
+    min_z = std::min(min_z, pts_base[i].z());
     z_scratch.try_push(pts_base[i].z());
   }
   const double inv_n = 1.0 / static_cast<double>(pts_base.size());
@@ -224,21 +229,53 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
   if (use_radial_left_right) {
     // Align wrist radially from arm1 so parallel jaws close left-and-right around cylinders.
     const Eigen::Vector3d& arm1 = kin.arm1_origin_base();
+    const double rx = mean_base.x() - arm1.x();
+    const double ry = mean_base.y() - arm1.y();
+    const double r_norm = std::hypot(rx, ry);
+    const double cr = (r_norm > kMinExtentEpsM) ? (rx / r_norm) : 1.0;
+    const double sr = (r_norm > kMinExtentEpsM) ? (ry / r_norm) : 0.0;
+    // Reuse z_scratch with a 5% trim (n/20) to reject silhouette flying pixels without heap alloc.
+    const auto trimmed_bounds = [&](const double ax, const double ay, double& lo_out,
+                                    double& hi_out) noexcept {
+      z_scratch.clear();
+      for (std::size_t i = 0; i < pts_base.size(); ++i) {
+        const double dx = pts_base[i].x() - mean_base.x();
+        const double dy = pts_base[i].y() - mean_base.y();
+        z_scratch.try_push(dx * ax + dy * ay);
+      }
+      const std::size_t n = z_scratch.size();
+      const std::size_t idx_lo = n / kBoundTrimDen;
+      const std::size_t idx_hi = n - 1U - idx_lo;
+      std::nth_element(z_scratch.begin(), z_scratch.begin() + idx_lo, z_scratch.end());
+      lo_out = z_scratch[idx_lo];
+      std::nth_element(z_scratch.begin() + idx_lo, z_scratch.begin() + idx_hi, z_scratch.end());
+      hi_out = z_scratch[idx_hi];
+    };
+    double r_lo = 0.0, r_hi = 0.0, l_lo = 0.0, l_hi = 0.0;
+    trimmed_bounds(cr, sr, r_lo, r_hi);
+    trimmed_bounds(-sr, cr, l_lo, l_hi);
+    final_len_m = std::max(0.0, r_hi - r_lo);
+    final_wid_m = std::max(0.0, l_hi - l_lo);
+
+    // Reconstruct viewpoint-invariant cylinder axis (x, y) and floor-anchored mid-height z.
+    const double radial_extent = std::max(final_len_m, final_wid_m);
+    const double dr_center =
+        std::clamp(r_lo + 0.5 * radial_extent, -0.5 * radial_extent, 0.5 * radial_extent);
+    const double dl_center = 0.5 * (l_lo + l_hi);
+    mean_base.x() += dr_center * cr - dl_center * sr;
+    mean_base.y() += dr_center * sr + dl_center * cr;
     final_yaw_rad = wrap_angle_half_pi(
         std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
-    const double cr = std::cos(final_yaw_rad), sr = std::sin(final_yaw_rad);
-    double r_min = kInitProjBound, r_max = -kInitProjBound;
-    double l_min = kInitProjBound, l_max = -kInitProjBound;
-    for (std::size_t i = 0; i < pts_base.size(); ++i) {
-      const double dx = pts_base[i].x() - mean_base.x();
-      const double dy = pts_base[i].y() - mean_base.y();
-      const double pr = dx * cr + dy * sr;
-      const double pl = -dx * sr + dy * cr;
-      r_min = std::min(r_min, pr); r_max = std::max(r_max, pr);
-      l_min = std::min(l_min, pl); l_max = std::max(l_max, pl);
+
+    const double floor_ref = std::isfinite(z_floor_m) ? z_floor_m : calib.floor_z_m;
+    const double height_above_floor = top_z - floor_ref;
+    if (min_z <= floor_ref + kFloorAnchorMaxMinZFrac * calib.pointcloud.max_object_height_m &&
+        height_above_floor > calib.floor_margin_m &&
+        height_above_floor <= calib.pointcloud.max_object_height_m) {
+      const double z_mid = 0.5 * (floor_ref + top_z);
+      mean_base.z() = std::clamp(
+          std::min(mean_base.z(), z_mid), floor_ref + calib.floor_margin_m, top_z);
     }
-    final_len_m = std::max(0.0, r_max - r_min);
-    final_wid_m = std::max(0.0, l_max - l_min);
   }
   out.valid = true;
   out.centroid_base = mean_base;

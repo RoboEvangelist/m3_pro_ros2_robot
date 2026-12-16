@@ -230,7 +230,7 @@ void BlockGraspNode::on_control_tick() {
     }
     estimator_->set_object_detected_in_jaws(jaws_occupied);
   }
-  constexpr std::size_t kStatusJsonBufLen = 256;
+  constexpr std::size_t kStatusJsonBufLen = 320;
   const auto prev_state = supervisor_->state();
   const m3pro::core::BlockMeasurement3D* const meas_ptr =
       (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < measurement_stale_ns_)
@@ -241,12 +241,13 @@ void BlockGraspNode::on_control_tick() {
   if (supervisor_->state() != prev_state) {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());
     const auto err_name = m3pro::core::status_code_name(supervisor_->last_error());
+    const auto grip_stop = m3pro::core::grip_stop_reason_name(supervisor_->grip_stop_reason());
     char buf[kStatusJsonBufLen];
     std::snprintf(
         buf, sizeof(buf),
         "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"dry_run\":%s,"
         "\"dist_m\":%.3f,\"target_xyz\":[%.3f,%.3f,%.3f],\"yaw_deg\":%.1f,"
-        "\"grip_deg\":%.1f,\"load_a\":%.3f}",
+        "\"grip_deg\":%.1f,\"load_a\":%.3f,\"grip_stop\":\"%.*s\"}",
         static_cast<unsigned long>(supervisor_->trace_id()), static_cast<int>(st_name.size()),
         st_name.data(), static_cast<int>(err_name.size()), err_name.data(),
         supervisor_->dry_run() ? "true" : "false", supervisor_->locked_target().euclidean_distance_m,
@@ -254,7 +255,8 @@ void BlockGraspNode::on_control_tick() {
         supervisor_->locked_target().centroid_base.y(),
         supervisor_->locked_target().centroid_base.z(),
         supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg,
-        supervisor_->active_grip_hold_deg(), supervisor_->last_load_amps());
+        supervisor_->active_grip_hold_deg(), supervisor_->last_load_amps(),
+        static_cast<int>(grip_stop.size()), grip_stop.data());
     status_msg_.data = buf;
     status_pub_->publish(status_msg_);
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||

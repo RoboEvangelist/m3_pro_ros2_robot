@@ -2,6 +2,7 @@
 #define M3PRO_CORE_PERCEPTION_3D_HPP_
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 
@@ -30,7 +31,8 @@ class DepthPoseEstimator3D final : public IDepthPoseEstimator3D {
       const M3ProKinematics& kin,
       std::span<const Eigen::Vector3d> pts_base,
       FixedVec<double, 2048>& z_scratch,
-      BlockMeasurement3D& out) noexcept;
+      BlockMeasurement3D& out,
+      double z_floor_m = std::numeric_limits<double>::quiet_NaN()) noexcept;
 
   static bool map_color_to_depth_pixel(
       const double u_c,

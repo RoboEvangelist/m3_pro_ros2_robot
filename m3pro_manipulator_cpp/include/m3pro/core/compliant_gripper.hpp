@@ -2,6 +2,7 @@
 #define M3PRO_CORE_COMPLIANT_GRIPPER_HPP_
 
 #include <cstdint>
+#include <string_view>
 
 #include "m3pro/core/calibration.hpp"
 #include "m3pro/core/kinematics.hpp"
@@ -15,6 +16,22 @@ enum class GripCloseStopReason : uint8_t {
   kTargetEffort,
   kStallBackoff,
 };
+
+constexpr std::string_view grip_stop_reason_name(const GripCloseStopReason r) noexcept {
+  switch (r) {
+    case GripCloseStopReason::kNone:
+      return "NONE";
+    case GripCloseStopReason::kDisabledFallback:
+      return "FALLBACK";
+    case GripCloseStopReason::kSpringCap:
+      return "SPRING_CAP";
+    case GripCloseStopReason::kTargetEffort:
+      return "TARGET_EFFORT";
+    case GripCloseStopReason::kStallBackoff:
+      return "STALL_BACKOFF";
+  }
+  return "UNKNOWN";
+}
 
 enum class GripStepAction : uint8_t {
   kWait = 0,

@@ -97,7 +97,7 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
     BlockMeasurement3D cand{};
     if (!DepthPoseEstimator3D::summarize_cluster_3d(
             *kin_, std::span<const Eigen::Vector3d>(cluster_pts_.data(), cluster_pts_.size()),
-            z_scratch_, cand)) {
+            z_scratch_, cand, z_floor)) {
       continue;
     }
     const double height_above_floor = cand.top_z_base_m - z_floor;
