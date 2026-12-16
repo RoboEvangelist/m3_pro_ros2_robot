@@ -17,8 +17,9 @@ def decimate_pointcloud_bytes(
     z_off: int,
     stride: int = 4,
     min_z: float = 0.08,
-    max_z: float = 1.25,
-    max_points: int = 3500,
+    max_z: float = 0.95,
+    max_points: int = 5500,
+    max_abs_x: float = 0.45,
 ) -> tuple[bytes, int]:
   """Vectorized NumPy filter keeping finite workspace points at bounded count."""
   if point_step < 12 or len(data) < point_step or x_off < 0 or y_off < 0 or z_off < 0:
@@ -32,7 +33,8 @@ def decimate_pointcloud_bytes(
   x = np.ascontiguousarray(sub[:, x_off:x_off + 4]).view("<f4").ravel()
   y = np.ascontiguousarray(sub[:, y_off:y_off + 4]).view("<f4").ravel()
   z = np.ascontiguousarray(sub[:, z_off:z_off + 4]).view("<f4").ravel()
-  mask = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & (z >= min_z) & (z <= max_z)
+  mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
+          (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
   kept = sub[mask]
   if kept.shape[0] == 0:
     return b"", 0
@@ -52,8 +54,9 @@ class CloudRelayNode(Node):
     out_topic = str(p("output_topic", "/m3pro/workspace_points"))
     self._stride = int(p("sample_stride", 4))
     self._min_z = float(p("min_z_m", 0.08))
-    self._max_z = float(p("max_z_m", 1.25))
-    self._max_pts = int(p("max_points", 3500))
+    self._max_z = float(p("max_z_m", 0.95))
+    self._max_pts = int(p("max_points", 5500))
+    self._max_abs_x = float(p("max_abs_x_m", 0.45))
     rel_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
     self._pub = self.create_publisher(PointCloud2, out_topic, rel_qos)
     self.create_subscription(PointCloud2, in_topic, self._on_cloud, qos_profile_sensor_data)
@@ -64,7 +67,7 @@ class CloudRelayNode(Node):
       return
     payload, count = decimate_pointcloud_bytes(
         bytes(msg.data), int(msg.point_step), offs["x"], offs["y"], offs["z"],
-        self._stride, self._min_z, self._max_z, self._max_pts)
+        self._stride, self._min_z, self._max_z, self._max_pts, self._max_abs_x)
     if count <= 0:
       return
     out = PointCloud2()

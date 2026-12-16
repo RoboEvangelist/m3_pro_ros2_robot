@@ -133,6 +133,8 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     self.assertNotIn("micro_ros_agent", script)
     self.assertNotIn("@", script)
     self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", script))
+    script_empty = BR.build_remote_supervisor_script(30, True, BR.DEFAULT_WEIGHTS, "", "p", "y")
+    self.assertNotIn("initial_prompt:=", script_empty)
 
     actions_fresh = AL.select_autonomous_nodes(
         PKG_DIR, "true", "any", "red cylinder", "", "true", AL.DEFAULT_WEIGHTS, "true",

@@ -61,10 +61,13 @@ def build_remote_supervisor_script(
              "depth_registration:=true color_fps:=10 depth_fps:=10 enable_ir:=false")
   pwr_cmd = setup + "exec python3 -c " + shlex.quote(power_monitor_src)
   relay_cmd = setup + "exec python3 -c " + shlex.quote(cloud_relay_src) if cloud_relay_src else ""
+  det_args = [f"-p detector_backend:={shlex.quote(detector_backend)}"]
+  if yoloworld_weights:
+    det_args.append(f"-p weights_path:={shlex.quote(yoloworld_weights)}")
+  if target_prompt:
+    det_args.append(f"-p initial_prompt:={shlex.quote(target_prompt)}")
   det_cmd = (setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) +
-             f" --ros-args -p detector_backend:={shlex.quote(detector_backend)}"
-             f" -p weights_path:={shlex.quote(yoloworld_weights)}"
-             f" -p initial_prompt:={shlex.quote(target_prompt)}")
+             " --ros-args " + " ".join(det_args))
   return f"""import os, select, signal, subprocess, sys
 my_pid = str(os.getpid())
 cmds = []
