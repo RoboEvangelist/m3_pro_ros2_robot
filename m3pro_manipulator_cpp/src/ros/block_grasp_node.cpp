@@ -13,8 +13,13 @@ namespace m3pro::ros {
 
 BlockGraspNode::BlockGraspNode(
     const rclcpp::NodeOptions& options,
-    std::unique_ptr<m3pro::core::IBlockDetector2D> detector)
-    : Node("m3pro_block_grasp_node", options), detector_(std::move(detector)) {
+    std::unique_ptr<m3pro::core::IBlockDetector2D> detector,
+    std::unique_ptr<m3pro::core::IPointCloudDetector3D> pc_detector,
+    std::unique_ptr<m3pro::core::IDepthPoseEstimator3D> pose_estimator)
+    : Node("m3pro_block_grasp_node", options),
+      detector_(std::move(detector)),
+      pose_estimator_(std::move(pose_estimator)),
+      pc_detector_(std::move(pc_detector)) {
   const std::string pkg_share =
       ament_index_cpp::get_package_share_directory("m3pro_manipulator_cpp");
   const auto decl_str = [&](const char* name, const std::string& def) {
@@ -35,6 +40,9 @@ BlockGraspNode::BlockGraspNode(
   constexpr int64_t kDefaultDiagQosDepth = 5;
 
   const bool dry_run = declare_parameter<bool>("dry_run", true);
+  const bool enable_image_sub = declare_parameter<bool>("enable_image_subscription", true);
+  const std::string det_backend_ovr = decl_str("detector_2d_cpp_backend", "");
+  const std::string pc_backend_ovr = decl_str("pointcloud_backend", "");
   const std::string def_color = decl_str("default_target_color", "any");
   const auto control_tick_ms = std::max<int64_t>(
       kMinControlTickMs, declare_parameter<int64_t>("control_tick_ms", kDefaultControlTickMs));
@@ -70,12 +78,30 @@ BlockGraspNode::BlockGraspNode(
   metrics_ = std::make_shared<m3pro::core::PipelineMetrics>();
 
   if (!detector_) {
-    detector_ = std::make_unique<m3pro::core::ZeroAllocHsvDetector>();
+    const std::string_view b2d =
+        det_backend_ovr.empty() ? cal_res.value.detector.backend.view() : std::string_view(det_backend_ovr);
+    auto r = m3pro::core::PerceptionFactory::create_detector_2d(b2d);
+    if (!r.ok) {
+      throw std::runtime_error(std::string("2D detector factory failed: ") + std::string(r.detail.view()));
+    }
+    detector_ = std::move(r.value);
   }
-  pose_estimator_ = std::make_unique<m3pro::core::DepthPoseEstimator3D>();
-  pose_estimator_->init(kin_, tracer_, metrics_);
-  pc_detector_ = std::make_unique<m3pro::core::PointCloudClusterDetector3D>();
-  pc_detector_->init(kin_, tracer_, metrics_);
+  if (!pose_estimator_) {
+    auto r = m3pro::core::PerceptionFactory::create_depth_estimator_3d("pca_depth", kin_, tracer_, metrics_);
+    if (!r.ok) {
+      throw std::runtime_error(std::string("Depth estimator factory failed: ") + std::string(r.detail.view()));
+    }
+    pose_estimator_ = std::move(r.value);
+  }
+  if (!pc_detector_) {
+    const std::string_view b3d =
+        pc_backend_ovr.empty() ? cal_res.value.pointcloud.backend.view() : std::string_view(pc_backend_ovr);
+    auto r = m3pro::core::PerceptionFactory::create_pointcloud_detector_3d(b3d, kin_, tracer_, metrics_);
+    if (!r.ok) {
+      throw std::runtime_error(std::string("3D pointcloud factory failed: ") + std::string(r.detail.view()));
+    }
+    pc_detector_ = std::move(r.value);
+  }
   supervisor_ = std::make_unique<m3pro::core::GraspSupervisor>();
 
   block_pose_msg_.header.frame_id = "base_link";
@@ -103,18 +129,23 @@ BlockGraspNode::BlockGraspNode(
   depth_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
       decl_str("depth_info_topic", "/camera/depth/camera_info"), sensor_qos,
       [this](const sensor_msgs::msg::CameraInfo::SharedPtr msg) { on_depth_info(*msg); });
-  depth_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      decl_str("depth_image_topic", "/camera/depth/image_raw"), sensor_qos,
-      [this](const sensor_msgs::msg::Image::SharedPtr msg) { latest_depth_msg_ = msg; });
-  color_sub_ = create_subscription<sensor_msgs::msg::Image>(
-      decl_str("color_image_topic", "/camera/color/image_raw"), sensor_qos,
-      [this](const sensor_msgs::msg::Image::SharedPtr msg) { on_color_image(*msg); });
+  if (enable_image_sub) {
+    depth_sub_ = create_subscription<sensor_msgs::msg::Image>(
+        decl_str("depth_image_topic", "/camera/depth/image_raw"), sensor_qos,
+        [this](const sensor_msgs::msg::Image::SharedPtr msg) { latest_depth_msg_ = msg; });
+    color_sub_ = create_subscription<sensor_msgs::msg::Image>(
+        decl_str("color_image_topic", "/camera/color/image_raw"), sensor_qos,
+        [this](const sensor_msgs::msg::Image::SharedPtr msg) { on_color_image(*msg); });
+  }
   pc_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       decl_str("pointcloud_topic", "/camera/depth_registered/points"), sensor_qos,
       [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, true); });
-  pc_fallback_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      decl_str("fallback_pointcloud_topic", "/camera/depth/points"), sensor_qos,
-      [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, false); });
+  const std::string fb_pc_topic = decl_str("fallback_pointcloud_topic", "/camera/depth/points");
+  if (!fb_pc_topic.empty()) {
+    pc_fallback_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+        fb_pc_topic, sensor_qos,
+        [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, false); });
+  }
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
       arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
   arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
@@ -153,9 +184,12 @@ BlockGraspNode::BlockGraspNode(
       std::chrono::milliseconds(diag_period_ms), [this]() { publish_diagnostics(); });
 
   const auto cname = m3pro::core::color_id_name(active_color_);
+  const auto b2d = detector_->backend_name();
+  const auto b3d = pc_detector_->backend_name();
   RCLCPP_INFO(
-      get_logger(), "m3pro_block_grasp_node ready (dry_run=%s, default_color=%.*s)",
-      sup_cfg.dry_run ? "true" : "false", static_cast<int>(cname.size()), cname.data());
+      get_logger(), "m3pro_block_grasp_node ready (dry_run=%s, color=%.*s, det2d=%.*s, pc3d=%.*s)",
+      sup_cfg.dry_run ? "true" : "false", static_cast<int>(cname.size()), cname.data(),
+      static_cast<int>(b2d.size()), b2d.data(), static_cast<int>(b3d.size()), b3d.data());
 }
 
 // Row-major 3x3 CameraInfo intrinsic matrix K indices [fx, 0, cx, 0, fy, cy, 0, 0, 1].

@@ -58,8 +58,7 @@ bool BlockGraspNode::build_pointcloud_view(
 }
 
 bool BlockGraspNode::select_best_cluster(
-    const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
-                                m3pro::core::PointCloudClusterDetector3D::kMaxClusters>& cands,
+    const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands,
     const uint64_t now_ns,
     m3pro::core::BlockMeasurement3D& out) const noexcept {
   const auto& cal = kin_->calibration();
@@ -151,12 +150,8 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
   }
   const int w = static_cast<int>(msg.width);
   const int h = static_cast<int>(msg.height);
-  if (auto* const hsv = dynamic_cast<m3pro::core::ZeroAllocHsvDetector*>(detector_.get())) {
-    if (!hsv->configured() || hsv->configured_width() != w || hsv->configured_height() != h) {
-      if (!hsv->configure(w, h, kin_->calibration().detector).ok) {
-        return;
-      }
-    }
+  if (!detector_->configure_frame(w, h, kin_->calibration().detector).ok) {
+    return;
   }
   m3pro::core::DepthImageView depth_view;
   if (!build_depth_view(depth_view) || !color_intr_.valid()) {
@@ -180,10 +175,7 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
     if (detector_->detect(
             std::span<const uint8_t>(msg.data.data(), msg.data.size()), w, h,
             static_cast<int>(msg.step), query, det_buf_, is_rgb)) {
-      if (const auto* const hsv =
-              dynamic_cast<const m3pro::core::ZeroAllocHsvDetector*>(detector_.get())) {
-        labels = hsv->last_component_labels();
-      }
+      labels = detector_->last_component_labels();
       const auto& cal = kin_->calibration();
       double best_score_m = 1e9;
       m3pro::core::BlockMeasurement3D cand{};
@@ -289,6 +281,8 @@ void BlockGraspNode::publish_diagnostics() {
     kv.value = v;
     st.values.push_back(kv);
   };
+  add_kv("detector_2d_backend", std::string(detector_->backend_name()));
+  add_kv("pointcloud_3d_backend", std::string(pc_detector_->backend_name()));
   add_kv("frames_processed", std::to_string(metrics_->frames_processed.load()));
   add_kv("detections_valid", std::to_string(metrics_->detections_valid.load()));
   add_kv("ik_queries", std::to_string(metrics_->ik_queries.load()));

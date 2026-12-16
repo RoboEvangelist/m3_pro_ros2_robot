@@ -19,12 +19,10 @@
 #include "m3pro/core/arm_state_estimator.hpp"
 #include "m3pro/core/collision_guard.hpp"
 #include "m3pro/core/grasp_controller.hpp"
-#include "m3pro/core/hsv_detector.hpp"
 #include "m3pro/core/ik_solver.hpp"
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
-#include "m3pro/core/perception_3d.hpp"
-#include "m3pro/core/pointcloud_detector.hpp"
+#include "m3pro/core/perception_interfaces.hpp"
 #include "m3pro/ros/ros_command_sink.hpp"
 
 namespace m3pro::ros {
@@ -33,7 +31,9 @@ class BlockGraspNode final : public rclcpp::Node {
  public:
   explicit BlockGraspNode(
       const rclcpp::NodeOptions& options = rclcpp::NodeOptions(),
-      std::unique_ptr<m3pro::core::IBlockDetector2D> detector = nullptr);
+      std::unique_ptr<m3pro::core::IBlockDetector2D> detector = nullptr,
+      std::unique_ptr<m3pro::core::IPointCloudDetector3D> pc_detector = nullptr,
+      std::unique_ptr<m3pro::core::IDepthPoseEstimator3D> pose_estimator = nullptr);
 
   m3pro::core::GraspSupervisorState supervisor_state() const noexcept {
     return supervisor_->state();
@@ -43,6 +43,9 @@ class BlockGraspNode final : public rclcpp::Node {
     return latest_meas_;
   }
   const m3pro::core::IBlockDetector2D& detector() const noexcept { return *detector_; }
+  const m3pro::core::IPointCloudDetector3D& pointcloud_detector() const noexcept {
+    return *pc_detector_;
+  }
   void trigger_control_tick_now() {
     on_control_tick();
     publish_diagnostics();
@@ -59,8 +62,7 @@ class BlockGraspNode final : public rclcpp::Node {
   bool build_pointcloud_view(
       const sensor_msgs::msg::PointCloud2& msg, m3pro::core::PointCloud2View& view) const noexcept;
   bool select_best_cluster(
-      const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
-                                  m3pro::core::PointCloudClusterDetector3D::kMaxClusters>& cands,
+      const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands,
       uint64_t now_ns,
       m3pro::core::BlockMeasurement3D& out) const noexcept;
   void on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, bool is_primary);
@@ -78,17 +80,15 @@ class BlockGraspNode final : public rclcpp::Node {
   std::shared_ptr<RosCommandSink> cmd_sink_{};
 
   std::unique_ptr<m3pro::core::IBlockDetector2D> detector_{};
-  std::unique_ptr<m3pro::core::DepthPoseEstimator3D> pose_estimator_{};
-  std::unique_ptr<m3pro::core::PointCloudClusterDetector3D> pc_detector_{};
+  std::unique_ptr<m3pro::core::IDepthPoseEstimator3D> pose_estimator_{};
+  std::unique_ptr<m3pro::core::IPointCloudDetector3D> pc_detector_{};
   std::unique_ptr<m3pro::core::GraspSupervisor> supervisor_{};
 
   m3pro::core::CameraIntrinsics color_intr_{};
   m3pro::core::CameraIntrinsics depth_intr_{};
   m3pro::core::ArmConfigurationSnapshot arm_snap_{};
   m3pro::core::FixedVec<m3pro::core::Detection2D, 16> det_buf_{};
-  m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D,
-                        m3pro::core::PointCloudClusterDetector3D::kMaxClusters>
-      pc_clusters_{};
+  m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D> pc_clusters_{};
   m3pro::core::BlockMeasurement3D latest_meas_{};
   m3pro::core::BlockMeasurement3D last_tracked_meas_{};
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
