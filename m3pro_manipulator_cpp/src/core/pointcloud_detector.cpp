@@ -103,10 +103,10 @@ bool PointCloudClusterDetector3D::prepare_foreground(
 
   samples_.clear();
   floor_z_samples_.clear();
-  uint32_t row_stride = std::max<uint32_t>(1U, pc.sample_stride);
-  uint32_t col_stride = row_stride;
+  const uint32_t cfg_stride = std::max<uint32_t>(1U, pc.sample_stride);
   const uint64_t total_pts = static_cast<uint64_t>(cloud.width) * static_cast<uint64_t>(cloud.height);
-  row_stride = (cloud.height == 1U) ? 1U : row_stride;
+  uint32_t row_stride = (cloud.height == 1U) ? 1U : cfg_stride;
+  uint32_t col_stride = (cloud.height == 1U && total_pts <= kMaxPoints) ? 1U : cfg_stride;
   while ((total_pts / (static_cast<uint64_t>(row_stride) * col_stride)) > kMaxPoints) {
     col_stride += 1U;
     row_stride += (cloud.height == 1U) ? 0U : 1U;

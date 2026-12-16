@@ -1,12 +1,42 @@
 #!/usr/bin/env python3
-"""Jetson-local PointCloud2 workspace filter & strider to keep Wi-Fi DDS traffic <4 Mbps."""
+"""Jetson-local ROI-preserving PointCloud2 filter to keep Wi-Fi DDS <4 Mbps."""
 from __future__ import annotations
+
+import time
+from typing import Optional
 
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import CameraInfo, PointCloud2
+from std_msgs.msg import Int16MultiArray
+
+DEFAULT_STRIDE = 12
+DEFAULT_MIN_Z_M = 0.08
+DEFAULT_MAX_Z_M = 0.95
+DEFAULT_MAX_POINTS = 1950
+DEFAULT_MAX_ABS_X_M = 0.45
+DEFAULT_ROI_MARGIN_PX = 24.0
+DEFAULT_MAX_ROI_FRAC = 0.5
+DEFAULT_ROI_STALE_SEC = 0.75
+MIN_POINT_STEP_BYTES = 12
+MIN_CAP_POINTS = 64
+MIN_ROI_CAP_POINTS = 16
+
+
+def _read_f32_col(rows: np.ndarray, off: int) -> np.ndarray:
+  if rows.shape[1] % 4 == 0 and off % 4 == 0 and rows.flags["C_CONTIGUOUS"]:
+    return rows.view("<f4")[:, off // 4]
+  return np.ascontiguousarray(rows[:, off:off + 4]).view("<f4").ravel()
+
+
+def _cap_rows(arr: np.ndarray, cap: int) -> np.ndarray:
+  if cap <= 0:
+    return arr[:0]
+  if arr.shape[0] <= cap:
+    return arr
+  return arr[np.linspace(0, arr.shape[0] - 1, num=cap, dtype=np.intp)]
 
 
 def decimate_pointcloud_bytes(
@@ -15,59 +45,105 @@ def decimate_pointcloud_bytes(
     x_off: int,
     y_off: int,
     z_off: int,
-    stride: int = 4,
-    min_z: float = 0.08,
-    max_z: float = 0.95,
-    max_points: int = 5500,
-    max_abs_x: float = 0.45,
+    stride: int = DEFAULT_STRIDE,
+    min_z: float = DEFAULT_MIN_Z_M,
+    max_z: float = DEFAULT_MAX_Z_M,
+    max_points: int = DEFAULT_MAX_POINTS,
+    max_abs_x: float = DEFAULT_MAX_ABS_X_M,
+    roi_xyxy: Optional[tuple[int, int, int, int]] = None,
+    intrinsics: Optional[tuple[float, float, float, float]] = None,
+    roi_margin_px: float = DEFAULT_ROI_MARGIN_PX,
 ) -> tuple[bytes, int]:
-  """Vectorized NumPy filter keeping finite workspace points at bounded count."""
-  if point_step < 12 or len(data) < point_step or x_off < 0 or y_off < 0 or z_off < 0:
+  """Keep 1:1 finite points in active 2D ROI plus strided workspace/floor points."""
+  if point_step < MIN_POINT_STEP_BYTES or len(data) < point_step or x_off < 0 or y_off < 0 or z_off < 0:
     return b"", 0
   n_pts = len(data) // point_step
   rows = np.frombuffer(data, dtype=np.uint8, count=n_pts * point_step).reshape((n_pts, point_step))
   step = max(1, int(stride))
-  sub = rows[::step]
-  if sub.shape[0] == 0:
-    return b"", 0
-  x = np.ascontiguousarray(sub[:, x_off:x_off + 4]).view("<f4").ravel()
-  y = np.ascontiguousarray(sub[:, y_off:y_off + 4]).view("<f4").ravel()
-  z = np.ascontiguousarray(sub[:, z_off:z_off + 4]).view("<f4").ravel()
-  mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
-          (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
-  kept = sub[mask]
-  if kept.shape[0] == 0:
-    return b"", 0
-  cap = max(64, int(max_points))
-  if kept.shape[0] > cap:
-    kept = kept[::max(1, kept.shape[0] // cap)][:cap]
-  return kept.tobytes(), int(kept.shape[0])
+  cap = max(MIN_CAP_POINTS, int(max_points))
+
+  has_roi = (roi_xyxy is not None and intrinsics is not None and
+             intrinsics[0] > 0.0 and intrinsics[1] > 0.0)
+  if not has_roi:
+    sub = rows[::step]
+    if sub.shape[0] == 0:
+      return b"", 0
+    x = _read_f32_col(sub, x_off)
+    y = _read_f32_col(sub, y_off)
+    z = _read_f32_col(sub, z_off)
+    mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
+            (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
+    kept = _cap_rows(sub[mask], cap)
+    return (kept.tobytes(), int(kept.shape[0])) if kept.shape[0] > 0 else (b"", 0)
+
+  x = _read_f32_col(rows, x_off)
+  y = _read_f32_col(rows, y_off)
+  z = _read_f32_col(rows, z_off)
+  ws_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
+             (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
+  x1, y1, x2, y2 = roi_xyxy
+  fx, fy, cx, cy = intrinsics
+  kx_lo, kx_hi = (min(x1, x2) - roi_margin_px - cx) / fx, (max(x1, x2) + roi_margin_px - cx) / fx
+  ky_lo, ky_hi = (min(y1, y2) - roi_margin_px - cy) / fy, (max(y1, y2) + roi_margin_px - cy) / fy
+  roi_mask = (ws_mask & (x >= kx_lo * z) & (x <= kx_hi * z) &
+              (y >= ky_lo * z) & (y <= ky_hi * z))
+  roi_idx = np.flatnonzero(roi_mask)
+  roi_cap = max(MIN_ROI_CAP_POINTS, int(cap * DEFAULT_MAX_ROI_FRAC))
+  if roi_idx.size > roi_cap:
+    roi_step = max(1, (roi_idx.size + roi_cap - 1) // roi_cap)
+    roi_idx = roi_idx[::roi_step][:roi_cap]
+  bg_kept = _cap_rows(rows[::step][ws_mask[::step] & (~roi_mask[::step])], max(0, cap - roi_idx.size))
+  combined = np.concatenate((rows[roi_idx], bg_kept), axis=0)
+  return (combined.tobytes(), int(combined.shape[0])) if combined.shape[0] > 0 else (b"", 0)
 
 
 class CloudRelayNode(Node):
-  """Republishes strided workspace-filtered colored PointCloud2 over RELIABLE QoS."""
+  """Republishes ROI-dense workspace-filtered colored PointCloud2 over RELIABLE QoS."""
 
   def __init__(self, *, parameter_overrides=None) -> None:
     super().__init__("m3pro_cloud_relay", parameter_overrides=parameter_overrides or [])
     p = lambda n, d: self.declare_parameter(n, d).value
     in_topic = str(p("input_topic", "/camera/depth_registered/points"))
     out_topic = str(p("output_topic", "/m3pro/workspace_points"))
-    self._stride = int(p("sample_stride", 4))
-    self._min_z = float(p("min_z_m", 0.08))
-    self._max_z = float(p("max_z_m", 0.95))
-    self._max_pts = int(p("max_points", 5500))
-    self._max_abs_x = float(p("max_abs_x_m", 0.45))
+    corner_topic = str(p("corner_xy_topic", "/corner_xy"))
+    info_topic = str(p("color_info_topic", "/camera/color/camera_info"))
+    self._stride = int(p("sample_stride", DEFAULT_STRIDE))
+    self._min_z = float(p("min_z_m", DEFAULT_MIN_Z_M))
+    self._max_z = float(p("max_z_m", DEFAULT_MAX_Z_M))
+    self._max_pts = int(p("max_points", DEFAULT_MAX_POINTS))
+    self._max_abs_x = float(p("max_abs_x_m", DEFAULT_MAX_ABS_X_M))
+    self._roi_margin_px = float(p("roi_margin_px", DEFAULT_ROI_MARGIN_PX))
+    self._roi_stale_s = float(p("roi_stale_sec", DEFAULT_ROI_STALE_SEC))
+    self._roi_xyxy: Optional[tuple[int, int, int, int]] = None
+    self._roi_stamp_s = 0.0
+    self._intrinsics: Optional[tuple[float, float, float, float]] = None
+
     rel_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
     self._pub = self.create_publisher(PointCloud2, out_topic, rel_qos)
     self.create_subscription(PointCloud2, in_topic, self._on_cloud, qos_profile_sensor_data)
+    self.create_subscription(Int16MultiArray, corner_topic, self._on_corner, 10)
+    self.create_subscription(CameraInfo, info_topic, self._on_info, qos_profile_sensor_data)
+
+  def _on_corner(self, msg: Int16MultiArray) -> None:
+    if len(msg.data) >= 4:
+      self._roi_xyxy = (int(msg.data[0]), int(msg.data[1]), int(msg.data[2]), int(msg.data[3]))
+      self._roi_stamp_s = time.monotonic()
+
+  def _on_info(self, msg: CameraInfo) -> None:
+    if len(msg.k) >= 6 and msg.k[0] > 0.0 and msg.k[4] > 0.0:
+      self._intrinsics = (float(msg.k[0]), float(msg.k[4]), float(msg.k[2]), float(msg.k[5]))
 
   def _on_cloud(self, msg: PointCloud2) -> None:
     offs = {f.name: int(f.offset) for f in msg.fields}
     if not ("x" in offs and "y" in offs and "z" in offs):
       return
+    roi = (self._roi_xyxy
+           if (self._roi_xyxy is not None and (time.monotonic() - self._roi_stamp_s) <= self._roi_stale_s)
+           else None)
     payload, count = decimate_pointcloud_bytes(
         bytes(msg.data), int(msg.point_step), offs["x"], offs["y"], offs["z"],
-        self._stride, self._min_z, self._max_z, self._max_pts, self._max_abs_x)
+        self._stride, self._min_z, self._max_z, self._max_pts, self._max_abs_x,
+        roi_xyxy=roi, intrinsics=self._intrinsics, roi_margin_px=self._roi_margin_px)
     if count <= 0:
       return
     out = PointCloud2()

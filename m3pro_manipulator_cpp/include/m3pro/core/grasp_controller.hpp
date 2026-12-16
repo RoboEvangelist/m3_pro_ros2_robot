@@ -159,6 +159,7 @@ class GraspSupervisor {
   void enter_state(const GraspSupervisorState next, const uint64_t now_ns) noexcept;
   void fail(const StatusCode code, const uint64_t now_ns) noexcept;
   void stop_base() noexcept;
+  void restore_init_if_observing() noexcept;
   bool collect_consistent_sample(
       const BlockMeasurement3D* meas, BlockMeasurement3D& avg_out) noexcept;
   bool try_lock_and_plan(

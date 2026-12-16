@@ -61,8 +61,29 @@ void GraspSupervisor::stop_base() noexcept {
   }
 }
 
+void GraspSupervisor::restore_init_if_observing() noexcept {
+  if (cfg_.dry_run || !approach_observe_sent_ ||
+      (state_ != GraspSupervisorState::kApproachBase &&
+       state_ != GraspSupervisorState::kSettleRemeasure) ||
+      kin_ == nullptr || !kin_->initialized() || arm_sink_ == nullptr) {
+    return;
+  }
+  const auto& cal = kin_->calibration();
+  const bool safe =
+      (guard_ == nullptr) ||
+      guard_->check_trajectory(
+          *kin_, cal.arm.approach_observe_kin_deg, cal.gripper.open_deg,
+          cal.arm.init_kin_deg, cal.gripper.open_deg).safe;
+  if (safe) {
+    arm_sink_->send_arm6_wire(
+        kin_to_wire(cal.arm.init_kin_deg, cal.gripper.open_deg, cal.arm.move_time_ms));
+  }
+  approach_observe_sent_ = false;
+}
+
 void GraspSupervisor::fail(const StatusCode code, const uint64_t now_ns) noexcept {
   stop_base();
+  restore_init_if_observing();
   last_error_ = code;
   state_ = GraspSupervisorState::kFailed;
   state_enter_ns_ = now_ns;
@@ -94,6 +115,7 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
 
 void GraspSupervisor::abort(const uint64_t now_ns) noexcept {
   stop_base();
+  restore_init_if_observing();
   place_only_ = false;
   last_error_ = StatusCode::kAborted;
   emit_trace(now_ns, StageId::kAbort, StatusCode::kAborted);
