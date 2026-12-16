@@ -91,6 +91,9 @@ bool parse_color_bands_for(
 bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
   if ((arm["init_kin_deg"] &&
        !parse_double_seq(arm["init_kin_deg"], out.init_kin_deg.data(), kNumArmJoints)) ||
+      (arm["approach_observe_kin_deg"] &&
+       !parse_double_seq(
+           arm["approach_observe_kin_deg"], out.approach_observe_kin_deg.data(), kNumArmJoints)) ||
       (arm["lift_kin_deg"] &&
        !parse_double_seq(arm["lift_kin_deg"], out.lift_kin_deg.data(), kNumArmJoints)) ||
       (arm["kin_min_deg"] &&
@@ -99,6 +102,7 @@ bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
        !parse_double_seq(arm["kin_max_deg"], out.kin_max_deg.data(), kNumArmJoints))) {
     return false;
   }
+  read_opt(arm, "use_approach_observe_posture", out.use_approach_observe_posture);
   read_opt(arm, "max_slew_deg_per_sec", out.max_slew_deg_per_sec);
   if (const YAML::Node mids = arm["servo_mid_pulses"]) {
     if (!mids.IsSequence() || mids.size() != kNumWireServos) return false;
@@ -149,7 +153,7 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
   }
 }
 
-void load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) {
+bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) {
   if (const YAML::Node sf = root["safety"]) {
     read_doubles(sf, {
         {"floor_link_min_z_m", &cfg.safety.floor_link_min_z_m},
@@ -170,7 +174,31 @@ void load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
     read_opt(sup, "arm_step_timeout_ms", cfg.supervisor.arm_step_timeout_ms);
     read_opt(sup, "max_approach_retries", cfg.supervisor.max_approach_retries);
     read_opt(sup, "min_arm_motion_observe_ms", cfg.supervisor.min_arm_motion_observe_ms);
+    read_opt(sup, "auto_place_after_lift", cfg.supervisor.auto_place_after_lift);
+    read_opt(sup, "place_hold_ms", cfg.supervisor.place_hold_ms);
+    if (sup["place_target_base_m"] &&
+        !parse_double_seq(
+            sup["place_target_base_m"], cfg.supervisor.place_target_base_m.data(),
+            kCartesianAxes)) {
+      return false;
+    }
   }
+  if (const YAML::Node pc = root["pointcloud"]) {
+    read_opt(pc, "enabled", cfg.pointcloud.enabled);
+    read_opt(pc, "sample_stride", cfg.pointcloud.sample_stride);
+    read_opt(pc, "min_cluster_points", cfg.pointcloud.min_cluster_points);
+    read_doubles(pc, {
+        {"grid_cell_size_m", &cfg.pointcloud.grid_cell_size_m},
+        {"min_x_base_m", &cfg.pointcloud.min_x_base_m},
+        {"max_x_base_m", &cfg.pointcloud.max_x_base_m},
+        {"max_abs_y_base_m", &cfg.pointcloud.max_abs_y_base_m},
+        {"min_object_height_m", &cfg.pointcloud.min_object_height_m},
+        {"max_object_height_m", &cfg.pointcloud.max_object_height_m},
+        {"max_cluster_extent_m", &cfg.pointcloud.max_cluster_extent_m},
+        {"bbox_margin_px", &cfg.pointcloud.bbox_margin_px},
+        {"track_jump_gate_m", &cfg.pointcloud.track_jump_gate_m}});
+  }
+  return true;
 }
 
 void load_compliant_gripper(const YAML::Node& root, CalibrationConfig& cfg) {
@@ -239,7 +267,9 @@ Result<CalibrationConfig> load_and_validate_calibration(
       return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid arm section");
     }
     load_gripper_and_workspace(root, cfg);
-    load_safety_and_supervisor(root, cfg);
+    if (!load_safety_and_supervisor(root, cfg)) {
+      return Result<CalibrationConfig>::error(StatusCode::kParseError, "Invalid supervisor section");
+    }
     load_compliant_gripper(root, cfg);
     if (const YAML::Node det = root["detector"]) {
       read_opt(det, "min_area_px", cfg.detector.min_area_px);

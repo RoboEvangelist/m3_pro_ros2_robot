@@ -77,6 +77,8 @@ struct SafetyEnvelopeParams {
 
 struct ArmCalibrationParams {
   JointArray5 init_kin_deg{kDefaultInitKinDeg};
+  JointArray5 approach_observe_kin_deg{90.0, 120.0, 0.0, 0.0, 90.0};
+  bool use_approach_observe_posture{true};
   JointArray5 lift_kin_deg{90.0, 135.0, 15.0, 20.0, 90.0};
   JointArray5 kin_min_deg{};
   JointArray5 kin_max_deg{kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg, kHalfTurnDeg};
@@ -180,6 +182,25 @@ struct SupervisorParams {
   int64_t arm_step_timeout_ms{6000};
   int max_approach_retries{2};
   int64_t min_arm_motion_observe_ms{100};
+  bool auto_place_after_lift{false};
+  int64_t place_hold_ms{800};
+  Eigen::Vector3d place_target_base_m{0.210, -0.075, 0.028};
+};
+
+// Floor-plane removal and 3D Euclidean cluster segmentation parameters in base_link.
+struct PointCloudParams {
+  bool enabled{true};
+  uint32_t sample_stride{2};
+  uint32_t min_cluster_points{12};
+  double grid_cell_size_m{0.012};
+  double min_x_base_m{0.10};
+  double max_x_base_m{0.86};
+  double max_abs_y_base_m{0.38};
+  double min_object_height_m{0.020};
+  double max_object_height_m{0.160};
+  double max_cluster_extent_m{0.110};
+  double bbox_margin_px{18.0};
+  double track_jump_gate_m{0.18};
 };
 
 struct CalibrationConfig {
@@ -200,6 +221,7 @@ struct CalibrationConfig {
   SafetyEnvelopeParams safety{SafetyEnvelopeParams::defaults()};
   BaseApproachParams base_approach{};
   DetectorParams detector{};
+  PointCloudParams pointcloud{};
   CompliantGripperParams compliant_gripper{};
   SupervisorParams supervisor{};
 

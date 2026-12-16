@@ -29,6 +29,11 @@ TEST(CalibrationTest, LoadsRealRobotFilesAndRejectsInvalidConfigs) {
   EXPECT_NEAR(res.value.cartesian_offset_base.z(), -0.007798918843360335, 1e-12);
   EXPECT_DOUBLE_EQ(res.value.workspace.min_grasp_z_m, 0.012);
   EXPECT_DOUBLE_EQ(res.value.arm.lift_kin_deg[1], 135.0);
+  EXPECT_DOUBLE_EQ(res.value.arm.approach_observe_kin_deg[1], 120.0);
+  EXPECT_TRUE(res.value.arm.use_approach_observe_posture);
+  EXPECT_TRUE(res.value.pointcloud.enabled);
+  EXPECT_EQ(res.value.pointcloud.sample_stride, 2u);
+  EXPECT_NEAR(res.value.supervisor.place_target_base_m.x(), 0.210, 1e-9);
 
   EXPECT_EQ(
       load_and_validate_calibration("/no/urdf", cfg_path("offset_value.yaml"),
@@ -62,6 +67,11 @@ TEST(CalibrationTest, LoadsRealRobotFilesAndRejectsInvalidConfigs) {
   expect_invalid([](CalibrationConfig& c) { c.base_approach.max_vx_mps = 0.0; });
   expect_invalid([](CalibrationConfig& c) { c.detector.min_area_px = 0; });
   expect_invalid([](CalibrationConfig& c) { c.supervisor.required_consistent_samples = 0; });
+  expect_invalid([](CalibrationConfig& c) { c.arm.approach_observe_kin_deg[1] = 190.0; });
+  expect_invalid([](CalibrationConfig& c) { c.pointcloud.sample_stride = 0; });
+  expect_invalid([](CalibrationConfig& c) { c.pointcloud.min_cluster_points = 1; });
+  expect_invalid([](CalibrationConfig& c) { c.pointcloud.min_object_height_m = 0.25; });
+  expect_invalid([](CalibrationConfig& c) { c.supervisor.place_target_base_m.z() = 0.001; });
 }
 
 TEST(KinematicsAndIkTest, ForwardKinematicsHandEyeJointsAndSafeArbitraryPoseIk) {

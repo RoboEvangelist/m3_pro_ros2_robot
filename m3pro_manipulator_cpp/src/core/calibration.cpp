@@ -40,6 +40,8 @@ Status CalibrationConfig::validate() const noexcept {
       return Status::error(StatusCode::kValidationFailed, "Invalid arm joint limits");
     }
     if (arm.init_kin_deg[i] < arm.kin_min_deg[i] || arm.init_kin_deg[i] > arm.kin_max_deg[i] ||
+        arm.approach_observe_kin_deg[i] < arm.kin_min_deg[i] ||
+        arm.approach_observe_kin_deg[i] > arm.kin_max_deg[i] ||
         arm.lift_kin_deg[i] < arm.kin_min_deg[i] || arm.lift_kin_deg[i] > arm.kin_max_deg[i]) {
       return Status::error(
           StatusCode::kValidationFailed, "Configured posture outside joint limits");
@@ -72,8 +74,17 @@ Status CalibrationConfig::validate() const noexcept {
       detector.isotropic_aspect_ratio_max < 1.0 || detector.upright_len_to_height_max <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid detector area thresholds");
   }
+  const auto& pc = pointcloud;
+  if (pc.sample_stride == 0 || pc.min_cluster_points < 3 || pc.grid_cell_size_m <= 0.0 ||
+      pc.min_x_base_m >= pc.max_x_base_m || pc.max_abs_y_base_m <= 0.0 ||
+      pc.min_object_height_m <= 0.0 || pc.min_object_height_m >= pc.max_object_height_m ||
+      pc.max_cluster_extent_m <= 0.0 || pc.bbox_margin_px < 0.0 || pc.track_jump_gate_m <= 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid pointcloud cluster parameters");
+  }
   if (supervisor.required_consistent_samples == 0 || supervisor.sample_spread_tol_m <= 0.0 ||
-      supervisor.arm_step_timeout_ms <= 0 || supervisor.min_arm_motion_observe_ms < 0) {
+      supervisor.arm_step_timeout_ms <= 0 || supervisor.min_arm_motion_observe_ms < 0 ||
+      supervisor.place_hold_ms < 0 || !supervisor.place_target_base_m.allFinite() ||
+      supervisor.place_target_base_m.z() < workspace.min_grasp_z_m) {
     return Status::error(StatusCode::kValidationFailed, "Invalid supervisor parameters");
   }
   const auto& cg = compliant_gripper;

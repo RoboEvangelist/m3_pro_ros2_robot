@@ -25,6 +25,10 @@ arm:
   # Default observation/startup posture in kinematic degrees [j1..j5].
   # Verified collision-free against rear screen, lidars, chassis, and floor.
   init_kin_deg: [90.0, 130.0, 0.0, 5.0, 90.0]
+  # Steeper 60-deg downward pitch (Yahboom detect_joints) used during base approach
+  # so close floor objects stay centered inside both depth and color vertical FOVs.
+  approach_observe_kin_deg: [90.0, 120.0, 0.0, 0.0, 90.0]
+  use_approach_observe_posture: true
   # Forward-safe post-grasp lift posture (avoids rear screen at x <= -0.062 m).
   lift_kin_deg: [90.0, 135.0, 15.0, 20.0, 90.0]
   kin_min_deg: [0.0, 0.0, 0.0, 0.0, 0.0]
@@ -55,8 +59,8 @@ gripper:
 workspace:
   # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
   min_reach_r_m: 0.13
-  max_reach_r_m: 0.252
-  sweet_spot_x_m: 0.200
+  max_reach_r_m: 0.258
+  sweet_spot_x_m: 0.215
   sweet_spot_y_tol_m: 0.035
   min_grasp_z_m: 0.012
   max_grasp_z_m: 0.28
@@ -67,7 +71,7 @@ workspace:
   grasp_z_offset_m: -0.008
 
 base_approach:
-  kp_x: 0.65
+  kp_x: 0.75
   kp_y: 0.45
   kp_yaw: 0.70
   max_vx_mps: 0.12
@@ -76,7 +80,7 @@ base_approach:
   max_accel_linear_mps2: 0.25
   max_accel_angular_rps2: 0.80
   x_tol_m: 0.018
-  y_tol_m: 0.022
+  y_tol_m: 0.018
   yaw_tol_rad: 0.12
   target_lost_timeout_ms: 1500
   approach_timeout_ms: 20000
@@ -113,13 +117,31 @@ safety:
   trajectory_interp_steps: 10
 
 supervisor:
-  # State-machine sample consensus, settle timing, and retry limits.
+  # State-machine sample consensus, settle timing, retry limits, and optional placement.
   required_consistent_samples: 3
   sample_spread_tol_m: 0.025
   settle_hold_ms: 400
   arm_step_timeout_ms: 6000
   max_approach_retries: 2
   min_arm_motion_observe_ms: 100
+  auto_place_after_lift: false
+  place_hold_ms: 800
+  place_target_base_m: [0.210, -0.075, 0.028]
+
+pointcloud:
+  # Zero-allocation 3D pointcloud floor removal and Euclidean cluster filter parameters.
+  enabled: true
+  sample_stride: 2
+  min_cluster_points: 12
+  grid_cell_size_m: 0.012
+  min_x_base_m: 0.10
+  max_x_base_m: 0.86
+  max_abs_y_base_m: 0.38
+  min_object_height_m: 0.020
+  max_object_height_m: 0.160
+  max_cluster_extent_m: 0.110
+  bbox_margin_px: 18.0
+  track_jump_gate_m: 0.18
 
 compliant_gripper:
   # Admittance + virtual-spring compliant gripper closing using live current/rail-sag sensing.
