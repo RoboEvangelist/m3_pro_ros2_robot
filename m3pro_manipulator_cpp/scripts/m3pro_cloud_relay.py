@@ -14,6 +14,7 @@ from std_msgs.msg import Int16MultiArray
 
 DEFAULT_STRIDE = 12
 DEFAULT_MIN_Z_M = 0.08
+DEFAULT_NEAR_Z_M = 0.40
 DEFAULT_MAX_Z_M = 0.95
 DEFAULT_MAX_POINTS = 1950
 DEFAULT_MAX_ABS_X_M = 0.45
@@ -65,15 +66,18 @@ def decimate_pointcloud_bytes(
   has_roi = (roi_xyxy is not None and intrinsics is not None and
              intrinsics[0] > 0.0 and intrinsics[1] > 0.0)
   if not has_roi:
+    near_z = min(max_z, DEFAULT_NEAR_Z_M)
+    near_sub = rows[::max(1, step // 3)]
+    nx, ny, nz = _read_f32_col(near_sub, x_off), _read_f32_col(near_sub, y_off), _read_f32_col(near_sub, z_off)
+    near_mask = (np.isfinite(nx) & np.isfinite(ny) & np.isfinite(nz) &
+                 (nz >= min_z) & (nz <= near_z) & (np.abs(nx) <= max_abs_x))
+    near_kept = _cap_rows(near_sub[near_mask], cap // 2)
     sub = rows[::step]
-    if sub.shape[0] == 0:
-      return b"", 0
-    x = _read_f32_col(sub, x_off)
-    y = _read_f32_col(sub, y_off)
-    z = _read_f32_col(sub, z_off)
-    mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
-            (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
-    kept = _cap_rows(sub[mask], cap)
+    x, y, z = _read_f32_col(sub, x_off), _read_f32_col(sub, y_off), _read_f32_col(sub, z_off)
+    far_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
+                (z > near_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
+    far_kept = _cap_rows(sub[far_mask], max(0, cap - int(near_kept.shape[0])))
+    kept = np.concatenate((near_kept, far_kept), axis=0)
     return (kept.tobytes(), int(kept.shape[0])) if kept.shape[0] > 0 else (b"", 0)
 
   x = _read_f32_col(rows, x_off)

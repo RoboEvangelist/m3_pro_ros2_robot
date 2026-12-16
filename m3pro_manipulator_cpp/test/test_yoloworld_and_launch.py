@@ -199,6 +199,10 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     raw_out, n_out = CR.decimate_pointcloud_bytes(pts.tobytes(), 16, 0, 4, 8, stride=2, min_z=0.08, max_z=1.25)
     self.assertEqual(n_out, 5)
     self.assertEqual(len(raw_out), 80)
+    near_pts = np.zeros((36, 4), dtype="<f4")
+    near_pts[:, 2] = 0.22
+    _, near_n = CR.decimate_pointcloud_bytes(near_pts.tobytes(), 16, 0, 4, 8, stride=12, min_z=0.08, max_z=0.95)
+    self.assertEqual(near_n, 9)
 
     cloud_roi = np.zeros((230, 4), dtype="<f4")
     cloud_roi[:200, 0] = -0.29 + np.arange(200, dtype=np.float32) * 0.0001
