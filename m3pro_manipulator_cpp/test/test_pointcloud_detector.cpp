@@ -228,3 +228,34 @@ TEST(PointCloudDetectorTest, PerceptionFactoryCreatesAndValidatesSwappableBacken
       view, intr, snap, ColorId::kAny, nullptr, 9'000'000'000ULL, 8U, out));
   EXPECT_EQ(out.size(), 2u);
 }
+
+TEST(PointCloudDetectorTest, CompactCloudDisablesSecondaryStrideDecimation) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  ASSERT_GE(cal.value.pointcloud.sample_stride, 2u);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  ArmStateEstimator est;
+  est.init(kin, 1'000'000'000ULL);
+  ArmConfigurationSnapshot snap;
+  ASSERT_TRUE(est.snapshot(1'000'000'000ULL, snap));
+
+  std::vector<uint8_t> buf;
+  add_floor_patch(*kin, snap, buf);
+  add_cylinder_cluster(
+      *kin, snap, Eigen::Vector3d(0.36, 0.02, 0.0), 0.005, 0.060, {20U, 25U, 235U}, buf, 2, 3);
+  push_cloud_point(*kin, snap, Eigen::Vector3d(0.36, 0.02, 0.045), {20U, 25U, 235U}, buf);
+  push_cloud_point(*kin, snap, Eigen::Vector3d(0.36, 0.02, 0.055), {20U, 25U, 235U}, buf);
+  const uint32_t n_pts = static_cast<uint32_t>(buf.size() / 16U);
+  ASSERT_LT(n_pts, PointCloudClusterDetector3D::kMaxPoints);
+
+  PointCloudClusterDetector3D det;
+  det.init(kin);
+  FixedVec<BlockMeasurement3D, PointCloudClusterDetector3D::kMaxClusters> out;
+  const CameraIntrinsics intr{480.9, 480.9, 322.3, 240.8, 640, 480};
+  ASSERT_TRUE(det.detect_clusters(
+      make_view(buf, n_pts, 1U), intr, snap, ColorId::kRed, nullptr, 1'500'000'000ULL, 10U, out));
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out[0].valid_depth_points, 14u);
+}

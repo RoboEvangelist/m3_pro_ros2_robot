@@ -177,6 +177,6 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
   }
 
   EXPECT_EQ(hotpath_allocs, 0u) << "Hotpath performed unexpected heap allocations!";
-  EXPECT_EQ(metrics->detections_valid.load(), 5u);
+  EXPECT_EQ(metrics->detections_valid.load(), 15u);
   EXPECT_GT(tracer->total_recorded(), 0u);
 }

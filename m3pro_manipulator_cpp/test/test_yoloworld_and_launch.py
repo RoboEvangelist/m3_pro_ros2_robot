@@ -12,9 +12,13 @@ import unittest
 os.environ["ROS_DOMAIN_ID"] = "97"
 import numpy as np
 import rclpy
+import yaml
+from arm_msgs.msg import ArmJoint, ArmJoints
+from geometry_msgs.msg import Twist
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Image
-from std_msgs.msg import Int16MultiArray, String
+from std_msgs.msg import Float32, Int16MultiArray, String
 
 PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(PKG_DIR, "scripts")
@@ -32,6 +36,7 @@ def _load_mod(name: str, path: str):
 YW = _load_mod("m3pro_yoloworld_node", os.path.join(SCRIPTS_DIR, "m3pro_yoloworld_node.py"))
 AD = _load_mod("m3pro_detector_adapters", os.path.join(SCRIPTS_DIR, "m3pro_detector_adapters.py"))
 CR = _load_mod("m3pro_cloud_relay", os.path.join(SCRIPTS_DIR, "m3pro_cloud_relay.py"))
+MB = _load_mod("m3pro_mcu_bridge", os.path.join(SCRIPTS_DIR, "m3pro_mcu_bridge.py"))
 BR = _load_mod("m3pro_robot_bringup", os.path.join(SCRIPTS_DIR, "m3pro_robot_bringup.py"))
 AL = _load_mod("m3pro_auto_launch", os.path.join(LAUNCH_DIR, "m3pro_autonomous_grasp.launch.py"))
 
@@ -186,7 +191,7 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     self.assertEqual(len(hsv_dets), 1)
     self.assertEqual(hsv.backend_name, "hsv")
 
-    # Cloud relay keeps finite workspace points and caps size cleanly.
+    # Cloud relay keeps finite workspace points and preserves full-density ROI.
     pts = np.zeros((20, 4), dtype="<f4")
     pts[:10, 2] = 0.45
     pts[10:15, 2] = np.nan
@@ -195,16 +200,112 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     self.assertEqual(n_out, 5)
     self.assertEqual(len(raw_out), 80)
 
-    # In-memory bundle compiles cleanly without writing files to robot.
+    cloud_roi = np.zeros((230, 4), dtype="<f4")
+    cloud_roi[:200, 0] = -0.29 + np.arange(200, dtype=np.float32) * 0.0001
+    cloud_roi[:200, 1] = -0.21
+    cloud_roi[:200, 2] = 0.50
+    for k in range(30):
+      cloud_roi[200 + k, 0] = ((k - 15) / 480.0) * 0.45
+      cloud_roi[200 + k, 1] = (-100.0 / 480.0) * 0.45
+      cloud_roi[200 + k, 2] = 0.45
+    roi_bytes, roi_n = CR.decimate_pointcloud_bytes(
+        cloud_roi.tobytes(), 16, 0, 4, 8, stride=10, min_z=0.08, max_z=0.95,
+        max_points=100, roi_xyxy=(300, 100, 360, 180), intrinsics=(480.0, 480.0, 320.0, 240.0))
+    out_arr = np.frombuffer(roi_bytes, dtype="<f4").reshape((roi_n, 4))[:, :3]
+    self.assertEqual(roi_n, len({tuple(np.round(r, 6)) for r in out_arr}))
+    self.assertGreater(roi_n, 30)
+    self.assertLessEqual(roi_n, 100)
+    roi_only = out_arr[np.isclose(out_arr[:, 2], 0.45, atol=1e-5)]
+    self.assertEqual(roi_only.shape[0], 30)
+
+    # In-memory bundle compiles cleanly and remote script includes kin_srv + mcu_bridge.
     ad_src = (Path(SCRIPTS_DIR) / "m3pro_detector_adapters.py").read_text(encoding="utf-8")
     nd_src = (Path(SCRIPTS_DIR) / "m3pro_detector_2d_node.py").read_text(encoding="utf-8")
     bundled = BR.bundle_detector_2d_script(ad_src, nd_src)
     compile(bundled, "<m3pro_detector_bundle>", "exec")
+    full_script = BR.build_remote_supervisor_script(
+        30, True, BR.DEFAULT_WEIGHTS, "", "p", "print('m3pro_detector_2d_node')",
+        cloud_relay_src="print('m3pro_cloud_relay')", mcu_bridge_src="print('m3pro_mcu_bridge')")
+    self.assertIn("kin_srv", full_script)
+    self.assertIn("m3pro_mcu_bridge", full_script)
+    self.assertNotIn("yahboom_oled", full_script)
+    self.assertNotIn("micro_ros_agent", full_script)
+    self.assertNotIn("@", full_script)
+    self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", full_script))
+
     actions_remote = AL.select_autonomous_nodes(
         PKG_DIR, "false", "any", "red cylinder", "user@host", "true", AL.DEFAULT_WEIGHTS, "true",
         detector_backend="rtdetr", pointcloud_backend="euclidean_3d", use_remote_relay=True,
         running_nodes=set())
     self.assertEqual([type(a).__name__ for a in actions_remote].count("Node"), 4)
+    node_params = {}
+    for act in actions_remote:
+      if type(act).__name__ != "Node":
+        continue
+      pd = {}
+      for entry in act._Node__parameters:
+        if isinstance(entry, dict):
+          for k, v in entry.items():
+            ks = "".join(getattr(x, "text", str(x)) for x in (k if isinstance(k, tuple) else (k,)))
+            vs = "".join(getattr(x, "text", str(x)) for x in v) if isinstance(v, tuple) else v
+            pd[ks] = yaml.safe_load(vs) if isinstance(vs, str) else vs
+      node_params[act._Node__node_name] = pd
+    self.assertEqual(node_params["m3pro_arm_feedback_node"]["arm6_topic"], "/m3pro/remote_arm6_joints")
+    self.assertEqual(node_params["m3pro_block_grasp_node"]["cmd_vel_topic"], "/m3pro/remote_cmd_vel")
+    self.assertEqual(node_params["m3pro_block_grasp_node"]["arm6_topic"], "/m3pro/remote_arm6_joints")
+    self.assertEqual(node_params["m3pro_robot_bringup"]["arm6_topic"], "/m3pro/remote_arm6_joints")
+
+  def test_mcu_bridge_forwards_and_tracks_readiness(self) -> None:
+    bridge = MB.McuBridgeNode(parameter_overrides=[Parameter("status_period_sec", Parameter.Type.DOUBLE, 0.05)])
+    obs = rclpy.create_node("mcu_bridge_test_obs")
+    got = {"arm6": [], "arm1": [], "vel": [], "batt": [], "status": []}
+    obs.create_subscription(ArmJoints, "/arm6_joints", lambda m: got["arm6"].append(m.joint1), 10)
+    obs.create_subscription(ArmJoint, "/arm_joint", lambda m: got["arm1"].append(m.joint), 10)
+    obs.create_subscription(Twist, "/cmd_vel", lambda m: got["vel"].append(m.linear.x), 10)
+    obs.create_subscription(Float32, "/m3pro/battery", lambda m: got["batt"].append(m.data), 10)
+    obs.create_subscription(String, "/m3pro/mcu_bridge_status", lambda m: got["status"].append(json.loads(m.data)), 10)
+    pub_arm6 = obs.create_publisher(ArmJoints, "/m3pro/remote_arm6_joints", 10)
+    pub_arm1 = obs.create_publisher(ArmJoint, "/m3pro/remote_arm_joint", 10)
+    pub_vel = obs.create_publisher(Twist, "/m3pro/remote_cmd_vel", 10)
+    pub_batt = obs.create_publisher(Float32, "/battery", 10)
+
+    ex = SingleThreadedExecutor()
+    ex.add_node(bridge)
+    ex.add_node(obs)
+    for _ in range(30):
+      ex.spin_once(timeout_sec=0.02)
+      if pub_arm6.get_subscription_count() >= 1 and got["status"]:
+        break
+    pub_arm6.publish(ArmJoints(joint1=90, joint2=130, joint3=0, joint4=5, joint5=90, joint6=30, time=1800))
+    pub_arm1.publish(ArmJoint(id=6, joint=110, time=400))
+    tw = Twist()
+    tw.linear.x = 0.06
+    pub_vel.publish(tw)
+    pub_batt.publish(Float32(data=11.05))
+    for _ in range(50):
+      ex.spin_once(timeout_sec=0.02)
+      if (got["arm6"] and got["arm1"] and got["vel"] and got["batt"] and
+          any(s.get("arm6_forwarded", 0) >= 1 and s.get("cmd_vel_forwarded", 0) >= 1 for s in got["status"])):
+        break
+    self.assertEqual(got["arm6"][-1], 90)
+    self.assertEqual(got["arm1"][-1], 110)
+    self.assertAlmostEqual(got["vel"][0], 0.06)
+    self.assertAlmostEqual(got["batt"][-1], 11.05, places=3)
+    last_st = got["status"][-1]
+    self.assertTrue(last_st["ready"])
+    self.assertGreaterEqual(last_st["arm6_forwarded"], 1)
+    self.assertGreaterEqual(last_st["cmd_vel_forwarded"], 1)
+    self.assertAlmostEqual(last_st["battery_v"], 11.05, places=2)
+
+    bridge.stop_base_if_active()
+    for _ in range(15):
+      ex.spin_once(timeout_sec=0.02)
+      if len(got["vel"]) >= 2:
+        break
+    self.assertAlmostEqual(got["vel"][-1], 0.0)
+    ex.shutdown()
+    obs.destroy_node()
+    bridge.destroy_node()
 
 
 if __name__ == "__main__":

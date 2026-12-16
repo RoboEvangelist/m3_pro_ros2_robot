@@ -169,6 +169,11 @@ TEST(GraspControllerTest, DirectGraspBaseApproachVerifyAndSafetyFailurePaths) {
   sup.abort(now_ns + 50'000'000ULL);
   EXPECT_EQ(sup.state(), GraspSupervisorState::kIdle);
   EXPECT_DOUBLE_EQ(base_sink->twists.back().vx, 0.0);
+  ASSERT_FALSE(arm_sink->commands.empty());
+  const auto& restore = arm_sink->commands.back();
+  EXPECT_EQ(restore.joints_deg[1], static_cast<int16_t>(cal.value.arm.init_kin_deg[1]));
+  EXPECT_EQ(restore.joints_deg[3], static_cast<int16_t>(cal.value.arm.init_kin_deg[3]));
+  EXPECT_EQ(restore.joints_deg[5], static_cast<int16_t>(cal.value.gripper.open_deg));
 
   // Plan from safe initial posture -> kMovePregrasp, then inject unsafe posture before dispatch.
   sup.start_grasp(ColorId::kGreen, now_ns);
