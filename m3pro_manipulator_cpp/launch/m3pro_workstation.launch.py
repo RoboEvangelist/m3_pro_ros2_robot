@@ -41,6 +41,7 @@ def _query_running_nodes() -> set[str]:
 def select_nodes_to_launch(
     pkg_share: str, dry_run, default_target_color, running_nodes: set[str] | None = None,
     extra_grasp_params: dict | None = None,
+    extra_feedback_params: dict | None = None,
 ) -> list:
   """Build launch actions while skipping any node already active on the ROS domain."""
   urdf_file = os.path.join(pkg_share, "config", "M3Pro.urdf")
@@ -50,6 +51,12 @@ def select_nodes_to_launch(
   with open(urdf_file, "r", encoding="utf-8") as fh:
     robot_description = fh.read()
 
+  feedback_params = {
+      "urdf_path": urdf_file, "offset_yaml_path": offset_file,
+      "config_yaml_path": config_file,
+  }
+  if extra_feedback_params:
+    feedback_params.update(extra_feedback_params)
   grasp_params = {
       "urdf_path": urdf_file, "offset_yaml_path": offset_file,
       "config_yaml_path": config_file, "dry_run": dry_run,
@@ -66,9 +73,7 @@ def select_nodes_to_launch(
       (("/m3pro_arm_feedback_node",), "m3pro_arm_feedback_node",
        lambda: Node(package="m3pro_manipulator_cpp", executable="arm_feedback_node",
                     name="m3pro_arm_feedback_node", output="screen",
-                    parameters=[ros_params_file,
-                                {"urdf_path": urdf_file, "offset_yaml_path": offset_file,
-                                 "config_yaml_path": config_file}])),
+                    parameters=[ros_params_file, feedback_params])),
       (("/m3pro_block_grasp_node",), "m3pro_block_grasp_node",
        lambda: Node(package="m3pro_manipulator_cpp", executable="block_grasp_node",
                     name="m3pro_block_grasp_node", output="screen",

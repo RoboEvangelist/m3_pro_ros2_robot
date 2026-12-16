@@ -20,7 +20,10 @@ from std_msgs.msg import String
 
 DEFAULT_WEIGHTS = "/home/jetson/MODELS/yoloworld/yolov8s-worldv2.pt"
 DEFAULT_INIT_ARM6_WIRE = [90, 130, 0, 5, 90, 30]
-_HOME_SETTLE_SEC = 1.8
+DEFAULT_HOME_TIME_MS = 1800
+_HOME_SETTLE_SEC = 2.4
+_HOME_RETRY_SEC = 0.6
+_MAX_HOME_ATTEMPTS = 3
 _REMOTE_SETUP = (
     "set +u; for s in /opt/ros/humble/setup.bash /home/jetson/yahboomcar_ws/install/setup.bash "
     "/home/jetson/M3Pro_ws/install/setup.bash; do [ -f \"$s\" ] && source \"$s\"; done; "
@@ -53,13 +56,17 @@ def build_remote_supervisor_script(
     yoloworld_src: str,
     cloud_relay_src: str = "",
     detector_backend: str = "yoloworld",
+    mcu_bridge_src: str = "",
+    enable_arm_kin: bool = True,
 ) -> str:
   """Generate an in-memory remote Python script that writes zero files to the robot."""
   setup = f"{_REMOTE_SETUP}export ROS_DOMAIN_ID={int(ros_domain_id)}; "
   cam_cmd = (setup + "exec ros2 launch orbbec_camera dabai_dcw2.launch.py "
              "enable_point_cloud:=false enable_colored_point_cloud:=true "
              "depth_registration:=true color_fps:=10 depth_fps:=10 enable_ir:=false")
+  kin_cmd = setup + "exec ros2 run arm_kin kin_srv"
   pwr_cmd = setup + "exec python3 -c " + shlex.quote(power_monitor_src)
+  mcu_cmd = setup + "exec python3 -c " + shlex.quote(mcu_bridge_src) if mcu_bridge_src else ""
   relay_cmd = setup + "exec python3 -c " + shlex.quote(cloud_relay_src) if cloud_relay_src else ""
   det_args = [f"-p detector_backend:={shlex.quote(detector_backend)}"]
   if yoloworld_weights:
@@ -80,6 +87,8 @@ for pid in os.listdir('/proc'):
 children = []
 spawn = lambda c: children.append(subprocess.Popen(['bash', '-c', c], start_new_session=True, stdin=subprocess.DEVNULL))
 if not any('dabai_dcw2' in c or 'orbbec_camera_node' in c for c in cmds): spawn({cam_cmd!r})
+if {bool(enable_arm_kin)!r} and not any('kin_srv' in c or 'kin_ik_fk' in c for c in cmds): spawn({kin_cmd!r})
+if {bool(mcu_cmd)!r} and not any('m3pro_mcu_bridge' in c for c in cmds): spawn({mcu_cmd!r})
 if not any('m3pro_power_monitor' in c for c in cmds): spawn({pwr_cmd!r})
 if {bool(relay_cmd)!r} and not any('m3pro_cloud_relay' in c for c in cmds): spawn({relay_cmd!r})
 if {bool(enable_yoloworld)!r} and not any('m3pro_detector_2d_node' in c or 'm3pro_yoloworld_node' in c for c in cmds): spawn({det_cmd!r})
@@ -105,7 +114,7 @@ for sig, wait_s in ((signal.SIGINT, 2.0), (signal.SIGTERM, 1.0), (signal.SIGKILL
 
 
 class RobotBringupNode(Node):
-  """Starts remote robot camera/power/YOLO-World via SSH stream and triggers prompt once ready."""
+  """Starts remote robot drivers via SSH stream, verifies homing, then prompts grasp."""
 
   def __init__(self, *, parameter_overrides=None) -> None:
     super().__init__("m3pro_robot_bringup", parameter_overrides=parameter_overrides or [])
@@ -120,14 +129,21 @@ class RobotBringupNode(Node):
     self._timeout_s = max(2.0, float(p("startup_timeout_sec", 35.0)))
     self._domain_id = int(p("ros_domain_id", int(os.environ.get("ROS_DOMAIN_ID", "30"))))
     self._init_wire = [int(v) for v in p("init_arm6_wire", DEFAULT_INIT_ARM6_WIRE)]
-    self._init_time_ms = int(p("init_move_time_ms", 1500))
+    self._init_time_ms = int(p("init_move_time_ms", DEFAULT_HOME_TIME_MS))
+    default_arm6 = "/m3pro/remote_arm6_joints" if self._robot_ssh else "/arm6_joints"
+    arm6_topic = str(p("arm6_topic", default_arm6))
+
     self._ssh_proc: Optional[subprocess.Popen] = None
     self._has_info = self._has_sensor = self._prompt_sent = False
     self._det_ready = not self._enable_yolo
+    self._mcu_ready = not bool(self._robot_ssh)
+    self._mcu_arm6_fwd = 0
+    self._home_attempts = 0
+    self._last_home_pub_s = 0.0
     self._home_sent_s: Optional[float] = None
     self._start_s = time.monotonic()
 
-    self._arm6_pub = self.create_publisher(ArmJoints, "/arm6_joints", 10)
+    self._arm6_pub = self.create_publisher(ArmJoints, arm6_topic, 10)
     self._prompt_pub = self.create_publisher(String, "/grasp_prompt", 10)
     self.create_subscription(CameraInfo, "/camera/color/camera_info", lambda _m: setattr(self, "_has_info", True), qos_profile_sensor_data)
     if self._robot_ssh:
@@ -136,6 +152,7 @@ class RobotBringupNode(Node):
       self.create_subscription(PointCloud2, "/camera/depth_registered/points", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
       self.create_subscription(Image, "/camera/depth/image_raw", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
     self.create_subscription(String, "/m3pro/detector_2d_status", self._on_det_status, 10)
+    self.create_subscription(String, "/m3pro/mcu_bridge_status", self._on_mcu_status, 10)
     self._start_remote_stream()
     self._timer = self.create_timer(0.2, self._tick_readiness)
 
@@ -143,6 +160,15 @@ class RobotBringupNode(Node):
     try:
       if json.loads(msg.data).get("ready"):
         self._det_ready = True
+    except ValueError:
+      pass
+
+  def _on_mcu_status(self, msg: String) -> None:
+    try:
+      d = json.loads(msg.data)
+      if d.get("ready"):
+        self._mcu_ready = True
+      self._mcu_arm6_fwd = max(self._mcu_arm6_fwd, int(d.get("arm6_forwarded", 0)))
     except ValueError:
       pass
 
@@ -157,7 +183,8 @@ class RobotBringupNode(Node):
         self._domain_id, self._enable_yolo, self._weights, "",
         read_s("m3pro_power_monitor.py"), det_bundle,
         cloud_relay_src=read_s("m3pro_cloud_relay.py"),
-        detector_backend=self._det_backend).encode("utf-8")
+        detector_backend=self._det_backend,
+        mcu_bridge_src=read_s("m3pro_mcu_bridge.py")).encode("utf-8")
     bootstrap = "import sys; n=int(sys.stdin.buffer.readline()); exec(sys.stdin.buffer.read(n).decode('utf-8'))"
     self._ssh_proc = subprocess.Popen(
         ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh,
@@ -168,24 +195,40 @@ class RobotBringupNode(Node):
     self._ssh_proc.stdin.flush()
     self.get_logger().info(f"Started streamed bringup on {self._robot_ssh} (backend={self._det_backend}).")
 
+  def _publish_home_arm6(self, now_s: float) -> None:
+    m = ArmJoints()
+    m.joint1, m.joint2, m.joint3, m.joint4, m.joint5, m.joint6 = self._init_wire
+    m.time = self._init_time_ms
+    self._arm6_pub.publish(m)
+    self._last_home_pub_s = now_s
+    self._home_sent_s = now_s
+    self._home_attempts += 1
+    self.get_logger().info(
+        f"Sent initial observation arm6_joints={self._init_wire} (attempt={self._home_attempts}).")
+
   def _tick_readiness(self) -> None:
     if self._prompt_sent:
       return
     now_s = time.monotonic()
+    timed_out = (now_s - self._start_s) >= self._timeout_s
+    need_home = self._auto_home and not self._dry_run and len(self._init_wire) == 6
     if self._home_sent_s is None:
-      ready = self._has_info and self._has_sensor and self._det_ready
-      if not ready and (now_s - self._start_s) < self._timeout_s:
-        return
-      if self._auto_home and not self._dry_run and len(self._init_wire) == 6:
-        m = ArmJoints()
-        m.joint1, m.joint2, m.joint3, m.joint4, m.joint5, m.joint6 = self._init_wire
-        m.time = self._init_time_ms
-        self._arm6_pub.publish(m)
-        self._home_sent_s = now_s
-        self.get_logger().info(f"Sent initial observation arm6_joints={self._init_wire}.")
-      else:
+      if not need_home:
         self._home_sent_s = now_s - _HOME_SETTLE_SEC
-    if (now_s - self._home_sent_s) >= _HOME_SETTLE_SEC:
+      else:
+        can_home = self._mcu_ready and (not self._robot_ssh or self._arm6_pub.get_subscription_count() >= 1)
+        if not can_home and not timed_out:
+          return
+        self._publish_home_arm6(now_s)
+    elif (need_home and self._robot_ssh and self._mcu_arm6_fwd == 0 and
+          (now_s - self._last_home_pub_s) >= _HOME_RETRY_SEC and
+          self._home_attempts < _MAX_HOME_ATTEMPTS):
+      self._publish_home_arm6(now_s)
+
+    sensors_ready = (
+        self._has_info and self._has_sensor and self._det_ready and self._mcu_ready and
+        (not self._robot_ssh or self._mcu_arm6_fwd >= 1 or not need_home))
+    if (now_s - self._home_sent_s) >= _HOME_SETTLE_SEC and (sensors_ready or timed_out):
       if self._target_prompt:
         self._prompt_pub.publish(String(data=self._target_prompt))
         self.get_logger().info(f"Published target_prompt={self._target_prompt!r}.")

@@ -41,14 +41,24 @@ def select_autonomous_nodes(
   ws_mod = _load_workstation_module(os.path.join(pkg_share, "launch"))
   active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
   extra_grasp = {"pointcloud_backend": pointcloud_backend}
+  extra_feedback = None
   if use_remote_relay:
+    extra_feedback = {
+        "arm6_topic": "/m3pro/remote_arm6_joints",
+        "arm1_topic": "/m3pro/remote_arm_joint",
+    }
     extra_grasp.update({
         "pointcloud_topic": "/m3pro/workspace_points",
         "fallback_pointcloud_topic": "",
         "enable_image_subscription": False,
+        "arm6_topic": "/m3pro/remote_arm6_joints",
+        "arm1_topic": "/m3pro/remote_arm_joint",
+        "cmd_vel_topic": "/m3pro/remote_cmd_vel",
+        "battery_topic": "/m3pro/battery",
     })
   actions = ws_mod.select_nodes_to_launch(
-      pkg_share, dry_run, target_color, running_nodes=active, extra_grasp_params=extra_grasp)
+      pkg_share, dry_run, target_color, running_nodes=active,
+      extra_grasp_params=extra_grasp, extra_feedback_params=extra_feedback)
   if "/m3pro_robot_bringup" in active:
     actions.append(LogInfo(msg="Skipping m3pro_robot_bringup: already running on ROS domain."))
   else:
@@ -66,6 +76,7 @@ def select_autonomous_nodes(
             "target_prompt": target_prompt,
             "dry_run": dry_run,
             "auto_home_on_start": auto_home_on_start,
+            "arm6_topic": "/m3pro/remote_arm6_joints" if use_remote_relay else "/arm6_joints",
         }],
     ))
   return actions
