@@ -94,7 +94,10 @@ install(TARGETS arm_feedback_node block_grasp_node DESTINATION lib/${PROJECT_NAM
 install(PROGRAMS
   scripts/m3pro_ctl.py
   scripts/m3pro_power_monitor.py
+  scripts/m3pro_detector_adapters.py
+  scripts/m3pro_detector_2d_node.py
   scripts/m3pro_yoloworld_node.py
+  scripts/m3pro_cloud_relay.py
   scripts/m3pro_robot_bringup.py
   DESTINATION lib/${PROJECT_NAME}
 )

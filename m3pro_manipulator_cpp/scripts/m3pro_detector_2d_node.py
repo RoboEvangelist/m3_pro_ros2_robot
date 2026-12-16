@@ -15,11 +15,13 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Int16MultiArray, String
 
+# M3PRO_INLINE_ADAPTERS_START
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from m3pro_detector_adapters import (  # M3PRO_INLINE_ADAPTERS
+from m3pro_detector_adapters import (
     DEFAULT_WEIGHTS, DetectionBox2D, Detector2DFactory, IDetector2D,
     decode_ros_image_bgr, normalize_target_classes, select_best_box,
 )
+# M3PRO_INLINE_ADAPTERS_END
 
 _PAUSE_STATES = frozenset({
     "MOVE_PREGRASP", "DESCEND_GRASP", "CLOSE_GRIPPER", "LIFT", "VERIFY_JAWS",
