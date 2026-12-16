@@ -50,6 +50,7 @@ class OpenVocabBBoxNode(Node):
         self.declare_parameter("joystate_topic", "JoyState")
         self.declare_parameter("weights_path", "")
         self.declare_parameter("min_confidence", 0.30)
+        self.declare_parameter("one_shot", True)
         self.declare_parameter("use_gemma_intent", True)
         # Detector backend: "color" (HSV, reliable for colored blocks, no weights)
         # or "yoloworld" (open-vocabulary; requires a local weights_path).
@@ -63,6 +64,7 @@ class OpenVocabBBoxNode(Node):
         p = self.get_parameter
         weights_path = p("weights_path").get_parameter_value().string_value
         min_conf = p("min_confidence").get_parameter_value().double_value
+        self._one_shot = p("one_shot").get_parameter_value().bool_value
         use_gemma = p("use_gemma_intent").get_parameter_value().bool_value
         gemma_url = p("gemma_url").get_parameter_value().string_value
         detector_type = p("detector_type").get_parameter_value().string_value.lower()
@@ -119,6 +121,10 @@ class OpenVocabBBoxNode(Node):
 
     # ---- transport callbacks (no logic; convert + delegate) -----------------
     def _on_prompt(self, msg: String) -> None:
+        cmd_lower = msg.data.lower()
+        if any(k in cmd_lower for k in ("abort", "stop", "cancel", "put down", "place")):
+            self._coord.clear()
+            return
         self._coord.set_command(msg.data)
         self._enable_ranging()  # tell the C++ tracker to range distance
 
@@ -126,7 +132,7 @@ class OpenVocabBBoxNode(Node):
         if self._coord.target_label is None:
             return  # no active command -> ignore frames (saves GPU/battery)
         frame = self._to_cv(msg)
-        self._coord.on_image(frame, one_shot=True)
+        self._coord.on_image(frame, one_shot=self._one_shot)
 
     # ---- helpers ------------------------------------------------------------
     def _publish_corner_xy(self, corner_xy: "List[int]") -> None:
