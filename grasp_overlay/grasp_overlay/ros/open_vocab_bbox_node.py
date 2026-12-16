@@ -30,9 +30,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Int16MultiArray, String
 
-from grasp_overlay.adapters.color_block_detector import ColorBlockDetector
+from grasp_overlay.adapters.detector_factory import create_object_detector
 from grasp_overlay.adapters.gemma_intent import GemmaIntentParser
-from grasp_overlay.adapters.yoloworld_detector import YoloWorldDetector
 from grasp_overlay.core.bbox_targeting import PromptTargetCoordinator
 from grasp_overlay.core.tracing import FnTracer
 
@@ -69,18 +68,10 @@ class OpenVocabBBoxNode(Node):
         gemma_url = p("gemma_url").get_parameter_value().string_value
         detector_type = p("detector_type").get_parameter_value().string_value.lower()
 
-        # ---- build the detector adapter (swappable behind the ObjectDetector port)
-        if detector_type == "yoloworld":
-            if not weights_path:
-                raise RuntimeError(
-                    "detector_type='yoloworld' requires 'weights_path' (local .pt); "
-                    "runtime download is disabled for LAN-only operation."
-                )
-            detector = YoloWorldDetector(weights_path, min_confidence=min_conf)
-        elif detector_type == "color":
-            detector = ColorBlockDetector()  # HSV, local, no weights
-        else:
-            raise RuntimeError(f"Unknown detector_type {detector_type!r} (use 'color' or 'yoloworld').")
+        # ---- build the detector adapter via registry factory (swappable without rewrites)
+        detector = create_object_detector(
+            detector_type, weights_path=weights_path, min_confidence=min_conf
+        )
 
         vlm = GemmaIntentParser(url=gemma_url) if use_gemma else None
 
