@@ -46,12 +46,14 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
   }
   estimator_->snapshot(t_start, arm_snap_);
 
-  m3pro::core::Detection2D target_det{};
-  bool has_det = false;
+  latest_meas_.valid = false;
   std::span<const uint16_t> labels{};
   if (has_external_bbox_) {
-    target_det = external_bbox_;
-    has_det = true;
+    if (pose_estimator_->estimate_block_pose(
+            external_bbox_, labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_,
+            t_start, supervisor_->trace_id(), latest_meas_)) {
+      publish_block_measurement(latest_meas_);
+    }
   } else {
     const m3pro::core::ColorId query =
         (supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle)
@@ -60,21 +62,33 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
     if (detector_->detect(
             std::span<const uint8_t>(msg.data.data(), msg.data.size()), w, h,
             static_cast<int>(msg.step), query, det_buf_, is_rgb)) {
-      target_det = det_buf_[0];
-      has_det = true;
       if (const auto* const hsv =
               dynamic_cast<const m3pro::core::ZeroAllocHsvDetector*>(detector_.get())) {
         labels = hsv->last_component_labels();
       }
+      const auto& cal = kin_->calibration();
+      double best_score_m = 1e9;
+      m3pro::core::BlockMeasurement3D cand{};
+      for (std::size_t i = 0; i < det_buf_.size(); ++i) {
+        if (!pose_estimator_->estimate_block_pose(
+                det_buf_[i], labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_,
+                t_start, supervisor_->trace_id(), cand)) {
+          continue;
+        }
+        if (cand.width_m > cal.gripper.max_aperture_m) {
+          continue;
+        }
+        const double score_m = std::hypot(
+            cand.centroid_base.x() - cal.workspace.sweet_spot_x_m, cand.centroid_base.y());
+        if (score_m < best_score_m) {
+          best_score_m = score_m;
+          latest_meas_ = cand;
+        }
+      }
+      if (latest_meas_.valid) {
+        publish_block_measurement(latest_meas_);
+      }
     }
-  }
-
-  latest_meas_.valid = false;
-  if (has_det &&
-      pose_estimator_->estimate_block_pose(
-          target_det, labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_, t_start,
-          supervisor_->trace_id(), latest_meas_)) {
-    publish_block_measurement(latest_meas_);
   }
   metrics_->frames_processed.fetch_add(1, std::memory_order_relaxed);
   metrics_->record_frame_latency(steady_now_ns() - t_start);

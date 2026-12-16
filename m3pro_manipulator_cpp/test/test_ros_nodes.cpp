@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -243,6 +244,12 @@ TEST_F(RosNodesTest, CompliantLoadCurrentTopicStopsClosingEarly) {
   const auto pub_di = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/depth/camera_info", 10);
   const auto pub_d = tester->create_publisher<sensor_msgs::msg::Image>("/camera/depth/image_raw", 10);
   const auto pub_c = tester->create_publisher<sensor_msgs::msg::Image>("/camera/color/image_raw", 10);
+  geometry_msgs::msg::PoseStamped last_bp;
+  int rx_poses = 0;
+  const auto sub_bp = tester->create_subscription<geometry_msgs::msg::PoseStamped>(
+      "/m3pro/block_pose", 10, [&](const geometry_msgs::msg::PoseStamped::SharedPtr m) {
+        last_bp = *m; ++rx_poses;
+      });
   rclcpp::executors::SingleThreadedExecutor exec;
   exec.add_node(grasp);
   exec.add_node(tester);
@@ -253,11 +260,15 @@ TEST_F(RosNodesTest, CompliantLoadCurrentTopicStopsClosingEarly) {
   sensor_msgs::msg::Image dimg;
   dimg.width = 640; dimg.height = 400; dimg.step = 1280; dimg.encoding = "16UC1";
   dimg.data.resize(640 * 400 * 2);
-  for (std::size_t i = 0; i < 640 * 400; ++i) dimg.data[i * 2] = 160;
+  for (std::size_t i = 0; i < 640 * 400; ++i) dimg.data[i * 2] = 180;
   sensor_msgs::msg::Image cimg;
   cimg.width = 640; cimg.height = 480; cimg.step = 1920; cimg.encoding = "bgr8";
   cimg.data.assign(640 * 480 * 3, 20);
-  for (int y = 210; y < 270; ++y)
+  // Large ungraspably wide background clutter in upper-left (> max_aperture_m = 68 mm).
+  for (int y = 30; y < 110; ++y)
+    for (int x = 20; x < 280; ++x) cimg.data[(static_cast<std::size_t>(y) * 640 + x) * 3] = 220;
+  // Centered graspable cylinder on the floor half (< 68 mm wide).
+  for (int y = 330; y < 390; ++y)
     for (int x = 300; x < 340; ++x) cimg.data[(static_cast<std::size_t>(y) * 640 + x) * 3] = 220;
 
   pub_ci->publish(ci); pub_di->publish(di); pub_d->publish(dimg);
@@ -270,4 +281,6 @@ TEST_F(RosNodesTest, CompliantLoadCurrentTopicStopsClosingEarly) {
   pub_grip_load->publish(std_msgs::msg::Float32{}.set__data(0.28f));
   exec.spin_some();
   EXPECT_GE(pub_grip_load->get_subscription_count(), 1u);
+  EXPECT_GT(rx_poses, 0);
+  EXPECT_LT(std::fabs(last_bp.pose.position.y), 0.03);
 }
