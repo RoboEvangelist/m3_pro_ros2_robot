@@ -272,9 +272,10 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
     if (min_z <= floor_ref + kFloorAnchorMaxMinZFrac * calib.pointcloud.max_object_height_m &&
         height_above_floor > calib.floor_margin_m &&
         height_above_floor <= calib.pointcloud.max_object_height_m) {
-      const double z_mid = 0.5 * (floor_ref + top_z);
+      // Anchor z_mid back to nominal calib.floor_z_m so pitch gravity sag on floor_ref cancels out.
+      const double z_mid = calib.floor_z_m + 0.5 * height_above_floor;
       mean_base.z() = std::clamp(
-          std::min(mean_base.z(), z_mid), floor_ref + calib.floor_margin_m, top_z);
+          z_mid, calib.floor_z_m + calib.floor_margin_m, calib.floor_z_m + height_above_floor);
     }
   }
   out.valid = true;

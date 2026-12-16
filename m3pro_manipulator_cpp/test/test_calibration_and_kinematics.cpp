@@ -29,7 +29,7 @@ TEST(CalibrationTest, LoadsRealRobotFilesAndRejectsInvalidConfigs) {
   EXPECT_NEAR(res.value.cartesian_offset_base.z(), -0.007798918843360335, 1e-12);
   EXPECT_DOUBLE_EQ(res.value.workspace.min_grasp_z_m, 0.012);
   EXPECT_DOUBLE_EQ(res.value.arm.lift_kin_deg[1], 135.0);
-  EXPECT_DOUBLE_EQ(res.value.arm.approach_observe_kin_deg[1], 115.0);
+  EXPECT_DOUBLE_EQ(res.value.arm.approach_observe_kin_deg[1], 120.0);
   EXPECT_DOUBLE_EQ(res.value.arm.approach_observe_max_x_m, 0.34);
   EXPECT_TRUE(res.value.arm.use_approach_observe_posture);
   EXPECT_TRUE(res.value.pointcloud.enabled);

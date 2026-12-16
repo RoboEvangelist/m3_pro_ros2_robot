@@ -12,6 +12,7 @@
 #include "m3pro/core/ik_solver.hpp"
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
+#include "m3pro/core/perception_3d.hpp"
 #include "m3pro/core/perception_interfaces.hpp"
 #include "m3pro/core/pointcloud_detector.hpp"
 
@@ -322,4 +323,18 @@ TEST(PointCloudDetectorTest, TopCapHeavyCloseViewReconstructsCylinderEquatorAndA
   EXPECT_GE(gr_s.achieved_ee_pose.pos.z(), 0.018);
   EXPECT_LE(gr_s.achieved_ee_pose.pos.z(), 0.030);
   EXPECT_NEAR(gr_s.achieved_ee_pose.pos.y(), kCy, 0.006);
+
+  // Camera pitch gravity sag shifts measured z_floor_m negative; nominal z_mid must remain invariant.
+  std::vector<Eigen::Vector3d> sag_pts;
+  for (int iz = 0; iz < 6; ++iz) {
+    const double z = -0.020 + 0.058 * (static_cast<double>(iz) / 5.0);
+    for (int ia = 0; ia < 5; ++ia) {
+      const double a = 6.283185307179586 * (static_cast<double>(ia) / 5.0);
+      sag_pts.emplace_back(0.224 + 0.016 * std::cos(a), -0.031 + 0.016 * std::sin(a), z);
+    }
+  }
+  FixedVec<double, 2048> z_scratch;
+  BlockMeasurement3D sag_meas;
+  ASSERT_TRUE(DepthPoseEstimator3D::summarize_cluster_3d(*kin, sag_pts, z_scratch, sag_meas, -0.022));
+  EXPECT_NEAR(sag_meas.centroid_base.z(), 0.030, 0.004);
 }
