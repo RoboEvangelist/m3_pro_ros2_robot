@@ -55,12 +55,13 @@ uint16_t PointCloudClusterDetector3D::cluster_foreground_grid(
   return n_clusters;
 }
 
-void PointCloudClusterDetector3D::summarize_clusters(
+void PointCloudClusterDetector3D::summarize_labeled_clusters(
     const CameraIntrinsics& color_intr,
     const PointCloud2View& cloud,
     const ColorId query_color,
     const Detection2D* const roi_bbox,
     const double z_floor,
+    const std::span<const uint16_t> fg_labels,
     const uint16_t n_clusters,
     const uint64_t stamp_ns,
     const uint64_t trace_id,
@@ -75,8 +76,8 @@ void PointCloudClusterDetector3D::summarize_clusters(
     cluster_pts_.clear();
     Eigen::Vector3d cam_sum = Eigen::Vector3d::Zero();
     uint32_t color_hits = 0;
-    for (std::size_t fi = 0; fi < fg_sample_indices_.size(); ++fi) {
-      if (cell_cluster_[fg_cell_indices_[fi]] != cid) {
+    for (std::size_t fi = 0; fi < fg_sample_indices_.size() && fi < fg_labels.size(); ++fi) {
+      if (fg_labels[fi] != cid) {
         continue;
       }
       const CloudSample& s = samples_[fg_sample_indices_[fi]];

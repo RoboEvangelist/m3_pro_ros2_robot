@@ -9,14 +9,17 @@
 #include "m3pro/core/hsv_detector.hpp"
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
+#include "m3pro/core/perception_interfaces.hpp"
 #include "m3pro/core/perception_types.hpp"
 #include "m3pro/core/types.hpp"
 
 namespace m3pro::core {
 
-class DepthPoseEstimator3D {
+class DepthPoseEstimator3D final : public IDepthPoseEstimator3D {
  public:
   DepthPoseEstimator3D() = default;
+
+  std::string_view backend_name() const noexcept override { return "pca_depth"; }
 
   void init(
       std::shared_ptr<const M3ProKinematics> kinematics,
@@ -53,14 +56,14 @@ class DepthPoseEstimator3D {
       const ArmConfigurationSnapshot& arm_snapshot,
       const uint64_t stamp_ns,
       const uint64_t trace_id,
-      BlockMeasurement3D& out) noexcept;
+      BlockMeasurement3D& out) noexcept override;
 
   bool verify_object_in_jaws(
       const DepthImageView& depth,
       const CameraIntrinsics& color_intr,
       const CameraIntrinsics& depth_intr,
       const ArmConfigurationSnapshot& arm_snapshot,
-      double& valid_ratio_out) const noexcept;
+      double& valid_ratio_out) const noexcept override;
 
  private:
   struct PixelDepthSample {

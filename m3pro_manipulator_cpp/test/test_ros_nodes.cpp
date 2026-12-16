@@ -25,8 +25,8 @@ std::string cfg_path(const char* name) {
 
 class MockDetector final : public m3pro::core::IBlockDetector2D {
  public:
-  bool detect(
-      const std::span<const uint8_t>, const int, const int, const int,
+  std::string_view backend_name() const noexcept override { return "mock_2d"; }
+  bool detect(const std::span<const uint8_t>, const int, const int, const int,
       const m3pro::core::ColorId color, m3pro::core::FixedVec<m3pro::core::Detection2D, 16>& out,
       const bool) noexcept override {
     out.clear();

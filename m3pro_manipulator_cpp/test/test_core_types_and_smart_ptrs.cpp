@@ -63,6 +63,7 @@ class CountingDetector final : public IBlockDetector2D {
  public:
   explicit CountingDetector(std::atomic<int>& dtor_count) : dtor_count_(dtor_count) {}
   ~CountingDetector() override { dtor_count_.fetch_add(1); }
+  std::string_view backend_name() const noexcept override { return "counting"; }
   bool detect(
       const std::span<const uint8_t> /*bytes*/,
       const int /*w*/,

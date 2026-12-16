@@ -7,29 +7,19 @@
 
 #include "m3pro/core/calibration.hpp"
 #include "m3pro/core/fixed_containers.hpp"
+#include "m3pro/core/perception_interfaces.hpp"
 #include "m3pro/core/perception_types.hpp"
 #include "m3pro/core/types.hpp"
 
 namespace m3pro::core {
 
-class IBlockDetector2D {
- public:
-  virtual ~IBlockDetector2D() = default;
-  virtual bool detect(
-      std::span<const uint8_t> image_bytes,
-      int width,
-      int height,
-      int step_bytes,
-      ColorId query_color,
-      FixedVec<Detection2D, 16>& out,
-      bool is_rgb = false) noexcept = 0;
-};
-
 class ZeroAllocHsvDetector final : public IBlockDetector2D {
  public:
   ZeroAllocHsvDetector() = default;
 
+  std::string_view backend_name() const noexcept override { return "hsv"; }
   Status configure(const int width, const int height, const DetectorParams& params);
+  Status configure_frame(const int width, const int height, const DetectorParams& params) noexcept override;
   bool configured() const noexcept { return width_ > 0 && height_ > 0; }
   int configured_width() const noexcept { return width_; }
   int configured_height() const noexcept { return height_; }
@@ -43,7 +33,7 @@ class ZeroAllocHsvDetector final : public IBlockDetector2D {
       FixedVec<Detection2D, 16>& out,
       const bool is_rgb = false) noexcept override;
 
-  std::span<const uint16_t> last_component_labels() const noexcept {
+  std::span<const uint16_t> last_component_labels() const noexcept override {
     return std::span<const uint16_t>(label_buf_.data(), label_buf_.size());
   }
 

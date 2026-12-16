@@ -69,6 +69,18 @@ Status ZeroAllocHsvDetector::configure(
   return Status::success();
 }
 
+Status ZeroAllocHsvDetector::configure_frame(
+    const int width, const int height, const DetectorParams& params) noexcept {
+  if (configured() && width_ == width && height_ == height) {
+    return Status::success();
+  }
+  try {
+    return configure(width, height, params);
+  } catch (...) {
+    return Status::error(StatusCode::kValidationFailed, "HSV detector buffer allocation failed");
+  }
+}
+
 void ZeroAllocHsvDetector::bgr_to_hsv_pixel(
     const uint8_t b, const uint8_t g, const uint8_t r,
     uint8_t& h, uint8_t& s, uint8_t& v) noexcept {

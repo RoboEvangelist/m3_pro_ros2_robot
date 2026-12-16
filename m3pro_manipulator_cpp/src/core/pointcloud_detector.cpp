@@ -58,6 +58,16 @@ bool point_in_bbox(
 
 }  // namespace
 
+Status PointCloudClusterDetector3D::validate_config(
+    const CalibrationConfig& calib) const noexcept {
+  const PointCloudParams& pc = calib.pointcloud;
+  if (pc.sample_stride == 0 || pc.min_cluster_points < 3 || pc.grid_cell_size_m <= 0.0 ||
+      pc.min_x_base_m >= pc.max_x_base_m || pc.max_abs_y_base_m <= 0.0) {
+    return Status::error(StatusCode::kValidationFailed, "Invalid grid_euclidean pointcloud config");
+  }
+  return Status::success();
+}
+
 void PointCloudClusterDetector3D::init(
     std::shared_ptr<const M3ProKinematics> kinematics,
     std::shared_ptr<ITracer> tracer,
@@ -75,17 +85,16 @@ void PointCloudClusterDetector3D::reset_grid(const std::size_t n_touched) noexce
   }
 }
 
-bool PointCloudClusterDetector3D::detect_clusters(
+bool PointCloudClusterDetector3D::prepare_foreground(
     const PointCloud2View& cloud,
     const CameraIntrinsics& color_intr,
     const ArmConfigurationSnapshot& arm_snapshot,
-    const ColorId query_color,
     const Detection2D* const roi_bbox,
-    const uint64_t stamp_ns,
-    const uint64_t trace_id,
-    FixedVec<BlockMeasurement3D, kMaxClusters>& out_clusters) noexcept {
+    const bool fill_grid,
+    double& z_floor_out,
+    std::size_t& n_touched_out) noexcept {
   constexpr std::size_t kMinFloorSamples = 16U;
-  out_clusters.clear();
+  n_touched_out = 0;
   if (kin_ == nullptr || !kin_->initialized() || !cloud.valid() || !kin_->calibration().pointcloud.enabled) {
     return false;
   }
@@ -165,20 +174,48 @@ bool PointCloudClusterDetector3D::detect_clusters(
         !point_in_bbox(s.p_cam, color_intr, *roi_bbox, pc.bbox_margin_px)) {
       continue;
     }
-    const int gx = std::clamp(static_cast<int>((s.p_base.x() - pc.min_x_base_m) / cell_m), 0, kGridMax);
-    const int gy = std::clamp(static_cast<int>((s.p_base.y() + pc.max_abs_y_base_m) / cell_m), 0, kGridMax);
-    const uint16_t cell = static_cast<uint16_t>(gy * static_cast<int>(kGridCellsPerAxis) + gx);
-    if (cell_pts_[cell] == 0U && n_touched < kGridCellCount) {
-      touched_cells_[n_touched++] = cell;
+    if (fill_grid) {
+      const int gx = std::clamp(static_cast<int>((s.p_base.x() - pc.min_x_base_m) / cell_m), 0, kGridMax);
+      const int gy = std::clamp(static_cast<int>((s.p_base.y() + pc.max_abs_y_base_m) / cell_m), 0, kGridMax);
+      const uint16_t cell = static_cast<uint16_t>(gy * static_cast<int>(kGridCellsPerAxis) + gx);
+      if (cell_pts_[cell] == 0U && n_touched < kGridCellCount) {
+        touched_cells_[n_touched++] = cell;
+      }
+      ++cell_pts_[cell];
+      fg_cell_indices_.try_push(cell);
     }
-    ++cell_pts_[cell];
     fg_sample_indices_.try_push(static_cast<uint16_t>(i));
-    fg_cell_indices_.try_push(cell);
   }
+  z_floor_out = z_floor;
+  n_touched_out = n_touched;
+  return !fg_sample_indices_.empty();
+}
 
-  const uint16_t n_clusters = cluster_foreground_grid(n_touched, pc.min_cluster_points);
-  summarize_clusters(
-      color_intr, cloud, query_color, roi_bbox, z_floor, n_clusters, stamp_ns, trace_id, out_clusters);
+bool PointCloudClusterDetector3D::detect_clusters(
+    const PointCloud2View& cloud,
+    const CameraIntrinsics& color_intr,
+    const ArmConfigurationSnapshot& arm_snapshot,
+    const ColorId query_color,
+    const Detection2D* const roi_bbox,
+    const uint64_t stamp_ns,
+    const uint64_t trace_id,
+    FixedVec<BlockMeasurement3D, kMaxClusters>& out_clusters) noexcept {
+  out_clusters.clear();
+  double z_floor = 0.0;
+  std::size_t n_touched = 0;
+  if (!prepare_foreground(cloud, color_intr, arm_snapshot, roi_bbox, true, z_floor, n_touched)) {
+    reset_grid(n_touched);
+    return false;
+  }
+  const uint16_t n_clusters =
+      cluster_foreground_grid(n_touched, kin_->calibration().pointcloud.min_cluster_points);
+  fg_labels_.clear();
+  for (std::size_t fi = 0; fi < fg_cell_indices_.size(); ++fi) {
+    fg_labels_.try_push(cell_cluster_[fg_cell_indices_[fi]]);
+  }
+  summarize_labeled_clusters(
+      color_intr, cloud, query_color, roi_bbox, z_floor, fg_labels_.span(), n_clusters, stamp_ns,
+      trace_id, out_clusters);
   reset_grid(n_touched);
   return !out_clusters.empty();
 }
