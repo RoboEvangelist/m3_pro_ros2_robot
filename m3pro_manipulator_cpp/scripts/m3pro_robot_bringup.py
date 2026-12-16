@@ -2,6 +2,7 @@
 """Remote streamed Jetson bringup and readiness gate for autonomous M3 Pro grasping."""
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import signal
@@ -25,6 +26,23 @@ _REMOTE_SETUP = (
 )
 
 
+def bundle_detector_2d_script(adapters_src: str, node_src: str) -> str:
+  """Combine adapters + node into one in-memory script so zero files are written to robot."""
+  kept_lines: list[str] = []
+  skipping = False
+  for line in node_src.splitlines():
+    if "M3PRO_INLINE_ADAPTERS_START" in line:
+      skipping = True
+      continue
+    if "M3PRO_INLINE_ADAPTERS_END" in line:
+      skipping = False
+      continue
+    if skipping or line.strip() == "from __future__ import annotations":
+      continue
+    kept_lines.append(line)
+  return adapters_src.rstrip() + "\n\n" + "\n".join(kept_lines) + "\n"
+
+
 def build_remote_supervisor_script(
     ros_domain_id: int,
     enable_yoloworld: bool,
@@ -32,16 +50,20 @@ def build_remote_supervisor_script(
     target_prompt: str,
     power_monitor_src: str,
     yoloworld_src: str,
+    cloud_relay_src: str = "",
+    detector_backend: str = "yoloworld",
 ) -> str:
   """Generate an in-memory remote Python script that writes zero files to the robot."""
   setup = f"{_REMOTE_SETUP}export ROS_DOMAIN_ID={int(ros_domain_id)}; "
   cam_cmd = (setup + "exec ros2 launch orbbec_camera dabai_dcw2.launch.py "
-             "enable_point_cloud:=true enable_colored_point_cloud:=true "
-             "depth_registration:=true color_fps:=15 enable_ir:=false")
+             "enable_point_cloud:=false enable_colored_point_cloud:=true "
+             "depth_registration:=true color_fps:=10 depth_fps:=10 enable_ir:=false")
   pwr_cmd = setup + "exec python3 -c " + shlex.quote(power_monitor_src)
-  yolo_cmd = (setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) +
-              f" --ros-args -p weights_path:={shlex.quote(yoloworld_weights)}"
-              f" -p initial_prompt:={shlex.quote(target_prompt)}")
+  relay_cmd = setup + "exec python3 -c " + shlex.quote(cloud_relay_src) if cloud_relay_src else ""
+  det_cmd = (setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) +
+             f" --ros-args -p detector_backend:={shlex.quote(detector_backend)}"
+             f" -p weights_path:={shlex.quote(yoloworld_weights)}"
+             f" -p initial_prompt:={shlex.quote(target_prompt)}")
   return f"""import os, select, signal, subprocess, sys
 my_pid = str(os.getpid())
 cmds = []
@@ -55,7 +77,8 @@ children = []
 spawn = lambda c: children.append(subprocess.Popen(['bash', '-c', c], start_new_session=True, stdin=subprocess.DEVNULL))
 if not any('dabai_dcw2' in c or 'orbbec_camera_node' in c for c in cmds): spawn({cam_cmd!r})
 if not any('m3pro_power_monitor' in c for c in cmds): spawn({pwr_cmd!r})
-if {bool(enable_yoloworld)!r} and not any('m3pro_yoloworld_node' in c for c in cmds): spawn({yolo_cmd!r})
+if {bool(relay_cmd)!r} and not any('m3pro_cloud_relay' in c for c in cmds): spawn({relay_cmd!r})
+if {bool(enable_yoloworld)!r} and not any('m3pro_detector_2d_node' in c or 'm3pro_yoloworld_node' in c for c in cmds): spawn({det_cmd!r})
 stop = False
 def _on_sig(_s, _f):
   global stop
@@ -85,39 +108,52 @@ class RobotBringupNode(Node):
     p = lambda n, d: self.declare_parameter(n, d).value
     self._robot_ssh = str(p("robot_ssh", os.environ.get("M3PRO_ROBOT_SSH", ""))).strip()
     self._enable_yolo = bool(p("enable_yoloworld", True))
-    self._weights = str(p("yoloworld_weights", DEFAULT_WEIGHTS))
+    self._det_backend = str(p("detector_backend", "yoloworld")).strip()
+    self._weights = str(p("detector_weights", str(p("yoloworld_weights", DEFAULT_WEIGHTS))))
     self._target_prompt = str(p("target_prompt", "")).strip()
     self._dry_run = bool(p("dry_run", True))
     self._auto_home = bool(p("auto_home_on_start", True))
-    self._timeout_s = max(2.0, float(p("startup_timeout_sec", 25.0)))
+    self._timeout_s = max(2.0, float(p("startup_timeout_sec", 35.0)))
     self._domain_id = int(p("ros_domain_id", int(os.environ.get("ROS_DOMAIN_ID", "30"))))
     self._init_wire = [int(v) for v in p("init_arm6_wire", DEFAULT_INIT_ARM6_WIRE)]
     self._init_time_ms = int(p("init_move_time_ms", 1500))
     self._ssh_proc: Optional[subprocess.Popen] = None
     self._has_info = self._has_sensor = self._prompt_sent = False
+    self._det_ready = not self._enable_yolo
     self._home_sent_s: Optional[float] = None
     self._start_s = time.monotonic()
 
     self._arm6_pub = self.create_publisher(ArmJoints, "/arm6_joints", 10)
     self._prompt_pub = self.create_publisher(String, "/grasp_prompt", 10)
     self.create_subscription(CameraInfo, "/camera/color/camera_info", lambda _m: setattr(self, "_has_info", True), qos_profile_sensor_data)
-    self.create_subscription(PointCloud2, "/camera/depth_registered/points", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
-    self.create_subscription(Image, "/camera/depth/image_raw", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
+    if self._robot_ssh:
+      self.create_subscription(PointCloud2, "/m3pro/workspace_points", lambda _m: setattr(self, "_has_sensor", True), 5)
+    else:
+      self.create_subscription(PointCloud2, "/camera/depth_registered/points", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
+      self.create_subscription(Image, "/camera/depth/image_raw", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
+    self.create_subscription(String, "/m3pro/detector_2d_status", self._on_det_status, 10)
     self._start_remote_stream()
     self._timer = self.create_timer(0.2, self._tick_readiness)
+
+  def _on_det_status(self, msg: String) -> None:
+    try:
+      if json.loads(msg.data).get("ready"):
+        self._det_ready = True
+    except ValueError:
+      pass
 
   def _start_remote_stream(self) -> None:
     if not self._robot_ssh:
       self.get_logger().info("robot_ssh empty: assuming camera and robot drivers already running.")
       return
     here = os.path.dirname(os.path.realpath(__file__))
-    with open(os.path.join(here, "m3pro_power_monitor.py"), "r", encoding="utf-8") as fh:
-      pwr_src = fh.read()
-    with open(os.path.join(here, "m3pro_yoloworld_node.py"), "r", encoding="utf-8") as fh:
-      yolo_src = fh.read()
+    read_s = lambda nm: open(os.path.join(here, nm), "r", encoding="utf-8").read()
+    det_bundle = bundle_detector_2d_script(read_s("m3pro_detector_adapters.py"), read_s("m3pro_detector_2d_node.py"))
     script_bytes = build_remote_supervisor_script(
-        self._domain_id, self._enable_yolo, self._weights, self._target_prompt,
-        pwr_src, yolo_src).encode("utf-8")
+        self._domain_id, self._enable_yolo, self._weights, "",
+        read_s("m3pro_power_monitor.py"), det_bundle,
+        cloud_relay_src=read_s("m3pro_cloud_relay.py"),
+        detector_backend=self._det_backend).encode("utf-8")
     bootstrap = "import sys; n=int(sys.stdin.buffer.readline()); exec(sys.stdin.buffer.read(n).decode('utf-8'))"
     self._ssh_proc = subprocess.Popen(
         ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh,
@@ -126,14 +162,15 @@ class RobotBringupNode(Node):
     assert self._ssh_proc.stdin is not None
     self._ssh_proc.stdin.write(f"{len(script_bytes)}\n".encode("ascii") + script_bytes)
     self._ssh_proc.stdin.flush()
-    self.get_logger().info(f"Started streamed bringup on {self._robot_ssh} (YOLO={self._enable_yolo}).")
+    self.get_logger().info(f"Started streamed bringup on {self._robot_ssh} (backend={self._det_backend}).")
 
   def _tick_readiness(self) -> None:
     if self._prompt_sent:
       return
     now_s = time.monotonic()
     if self._home_sent_s is None:
-      if not (self._has_info and self._has_sensor) and (now_s - self._start_s) < self._timeout_s:
+      ready = self._has_info and self._has_sensor and self._det_ready
+      if not ready and (now_s - self._start_s) < self._timeout_s:
         return
       if self._auto_home and not self._dry_run and len(self._init_wire) == 6:
         m = ArmJoints()

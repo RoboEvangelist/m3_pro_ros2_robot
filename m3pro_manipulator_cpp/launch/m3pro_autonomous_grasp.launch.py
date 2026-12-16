@@ -32,12 +32,23 @@ def select_autonomous_nodes(
     enable_yoloworld,
     yoloworld_weights,
     auto_home_on_start,
+    detector_backend="yoloworld",
+    pointcloud_backend="grid_euclidean",
+    use_remote_relay: bool = False,
     running_nodes: set[str] | None = None,
 ) -> list:
   """Combine deduplicated workstation C++ nodes with optional streamed robot bringup."""
   ws_mod = _load_workstation_module(os.path.join(pkg_share, "launch"))
   active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
-  actions = ws_mod.select_nodes_to_launch(pkg_share, dry_run, target_color, running_nodes=active)
+  extra_grasp = {"pointcloud_backend": pointcloud_backend}
+  if use_remote_relay:
+    extra_grasp.update({
+        "pointcloud_topic": "/m3pro/workspace_points",
+        "fallback_pointcloud_topic": "",
+        "enable_image_subscription": False,
+    })
+  actions = ws_mod.select_nodes_to_launch(
+      pkg_share, dry_run, target_color, running_nodes=active, extra_grasp_params=extra_grasp)
   if "/m3pro_robot_bringup" in active:
     actions.append(LogInfo(msg="Skipping m3pro_robot_bringup: already running on ROS domain."))
   else:
@@ -49,6 +60,8 @@ def select_autonomous_nodes(
         parameters=[{
             "robot_ssh": robot_ssh,
             "enable_yoloworld": enable_yoloworld,
+            "detector_backend": detector_backend,
+            "detector_weights": yoloworld_weights,
             "yoloworld_weights": yoloworld_weights,
             "target_prompt": target_prompt,
             "dry_run": dry_run,
@@ -71,25 +84,36 @@ def generate_launch_description() -> LaunchDescription:
           description="Default color fallback ('any', 'red', 'blue', 'green', 'yellow', 'orange')."),
       DeclareLaunchArgument(
           "robot_ssh", default_value=EnvironmentVariable("M3PRO_ROBOT_SSH", default_value=""),
-          description="SSH target (user@host) for streamed Jetson camera/power/YOLO-World bringup."),
+          description="SSH target (user@host) for streamed Jetson camera/power/detector bringup."),
       DeclareLaunchArgument(
           "enable_yoloworld", default_value="true",
-          description="When true, runs YOLO-World open-vocabulary detector on robot GPU."),
+          description="When true, runs the configured 2D detector backend on the robot."),
       DeclareLaunchArgument(
-          "yoloworld_weights", default_value=DEFAULT_WEIGHTS,
-          description="Local YOLO-World weights path on the robot."),
+          "detector_backend", default_value="yoloworld",
+          description="Swappable 2D detector backend ('yoloworld', 'rtdetr', 'yolo', 'hsv')."),
+      DeclareLaunchArgument(
+          "detector_weights", default_value=DEFAULT_WEIGHTS,
+          description="Local model weights path on the robot for the selected 2D detector."),
+      DeclareLaunchArgument(
+          "pointcloud_backend", default_value="grid_euclidean",
+          description="Swappable C++ 3D pointcloud detector ('grid_euclidean' or 'euclidean_3d')."),
       DeclareLaunchArgument(
           "auto_home_on_start", default_value="true",
           description="Move physical arm once to init observation pose before prompting."),
   ]
-  launch_fn = lambda _ctx: select_autonomous_nodes(
-      get_package_share_directory("m3pro_manipulator_cpp"),
-      LaunchConfiguration("dry_run"),
-      LaunchConfiguration("target_color"),
-      LaunchConfiguration("target_prompt"),
-      LaunchConfiguration("robot_ssh"),
-      LaunchConfiguration("enable_yoloworld"),
-      LaunchConfiguration("yoloworld_weights"),
-      LaunchConfiguration("auto_home_on_start"),
-  )
-  return LaunchDescription([*args, OpaqueFunction(function=launch_fn)])
+  def _launch(ctx):
+    ssh_val = LaunchConfiguration("robot_ssh").perform(ctx).strip()
+    return select_autonomous_nodes(
+        get_package_share_directory("m3pro_manipulator_cpp"),
+        LaunchConfiguration("dry_run"),
+        LaunchConfiguration("target_color"),
+        LaunchConfiguration("target_prompt"),
+        LaunchConfiguration("robot_ssh"),
+        LaunchConfiguration("enable_yoloworld"),
+        LaunchConfiguration("detector_weights"),
+        LaunchConfiguration("auto_home_on_start"),
+        detector_backend=LaunchConfiguration("detector_backend"),
+        pointcloud_backend=LaunchConfiguration("pointcloud_backend"),
+        use_remote_relay=bool(ssh_val),
+    )
+  return LaunchDescription([*args, OpaqueFunction(function=_launch)])
