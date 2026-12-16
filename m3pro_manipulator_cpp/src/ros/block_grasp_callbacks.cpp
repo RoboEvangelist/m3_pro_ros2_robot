@@ -87,8 +87,10 @@ bool BlockGraspNode::select_best_cluster(
     const double free_score =
         std::hypot(c.centroid_base.x() - cal.workspace.sweet_spot_x_m, c.centroid_base.y());
     if (min_dim > cal.gripper.max_graspable_width_m) {
-      if (free_score < best_wide_score) {
-        best_wide_score = free_score;
+      const double jump_m = (c.centroid_base - last_tracked_meas_.centroid_base).norm();
+      const double w_score = track_active ? jump_m : free_score;
+      if ((!track_active || jump_m <= cal.pointcloud.track_jump_gate_m) && w_score < best_wide_score) {
+        best_wide_score = w_score;
         best_wide_idx = static_cast<int>(i);
       }
       continue;
@@ -113,7 +115,7 @@ bool BlockGraspNode::select_best_cluster(
     out = cands[static_cast<std::size_t>(best_free_idx)];
     return true;
   }
-  if (!track_active && best_wide_idx >= 0) {
+  if (best_wide_idx >= 0) {
     out = cands[static_cast<std::size_t>(best_wide_idx)];
     return true;
   }

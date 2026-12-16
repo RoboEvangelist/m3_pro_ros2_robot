@@ -136,6 +136,10 @@ if(BUILD_TESTING)
   target_link_libraries(test_ros_nodes m3pro_ros_nodes)
   target_compile_definitions(test_ros_nodes PRIVATE M3PRO_TEST_CONFIG_DIR="${M3PRO_CONFIG_DIR}")
 
+  ament_add_gtest(test_fault_injection_matrix test/test_fault_injection_matrix.cpp)
+  target_link_libraries(test_fault_injection_matrix m3pro_ros_nodes)
+  target_compile_definitions(test_fault_injection_matrix PRIVATE M3PRO_TEST_CONFIG_DIR="${M3PRO_CONFIG_DIR}")
+
   add_test(
     NAME test_m3pro_ctl
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_m3pro_ctl.py"
