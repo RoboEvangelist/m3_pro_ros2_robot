@@ -70,12 +70,14 @@ Status CalibrationConfig::validate() const noexcept {
       base_approach.max_wz_rps <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid base velocity limits");
   }
-  if (detector.min_area_px == 0 || detector.conf_area_px < detector.min_area_px ||
+  if (detector.backend.empty() || detector.min_area_px == 0 ||
+      detector.conf_area_px < detector.min_area_px ||
       detector.isotropic_aspect_ratio_max < 1.0 || detector.upright_len_to_height_max <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid detector area thresholds");
   }
   const auto& pc = pointcloud;
-  if (pc.sample_stride == 0 || pc.min_cluster_points < 3 || pc.grid_cell_size_m <= 0.0 ||
+  if (pc.backend.empty() || pc.sample_stride == 0 || pc.min_cluster_points < 3 ||
+      pc.grid_cell_size_m <= 0.0 || pc.cluster_radius_m < 0.005 || pc.cluster_radius_m > 0.25 ||
       pc.min_x_base_m >= pc.max_x_base_m || pc.max_abs_y_base_m <= 0.0 ||
       pc.min_object_height_m <= 0.0 || pc.min_object_height_m >= pc.max_object_height_m ||
       pc.max_cluster_extent_m <= 0.0 || pc.bbox_margin_px < 0.0 || pc.track_jump_gate_m <= 0.0) {

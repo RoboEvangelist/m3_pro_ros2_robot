@@ -184,11 +184,15 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
     }
   }
   if (const YAML::Node pc = root["pointcloud"]) {
+    if (pc["backend"]) {
+      cfg.pointcloud.backend.set(pc["backend"].as<std::string>());
+    }
     read_opt(pc, "enabled", cfg.pointcloud.enabled);
     read_opt(pc, "sample_stride", cfg.pointcloud.sample_stride);
     read_opt(pc, "min_cluster_points", cfg.pointcloud.min_cluster_points);
     read_doubles(pc, {
         {"grid_cell_size_m", &cfg.pointcloud.grid_cell_size_m},
+        {"cluster_radius_m", &cfg.pointcloud.cluster_radius_m},
         {"min_x_base_m", &cfg.pointcloud.min_x_base_m},
         {"max_x_base_m", &cfg.pointcloud.max_x_base_m},
         {"max_abs_y_base_m", &cfg.pointcloud.max_abs_y_base_m},
@@ -272,6 +276,9 @@ Result<CalibrationConfig> load_and_validate_calibration(
     }
     load_compliant_gripper(root, cfg);
     if (const YAML::Node det = root["detector"]) {
+      if (det["backend"]) {
+        cfg.detector.backend.set(det["backend"].as<std::string>());
+      }
       read_opt(det, "min_area_px", cfg.detector.min_area_px);
       read_opt(det, "conf_area_px", cfg.detector.conf_area_px);
       read_opt(det, "isotropic_aspect_ratio_max", cfg.detector.isotropic_aspect_ratio_max);

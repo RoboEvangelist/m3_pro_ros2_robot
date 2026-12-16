@@ -141,6 +141,7 @@ struct BaseApproachParams {
 };
 
 struct DetectorParams {
+  FixedString<32> backend{"hsv"};
   uint32_t min_area_px{600};
   uint32_t conf_area_px{3000};
   // Below this XY major/minor ratio (or length/height ratio for tall upright objects),
@@ -189,10 +190,12 @@ struct SupervisorParams {
 
 // Floor-plane removal and 3D Euclidean cluster segmentation parameters in base_link.
 struct PointCloudParams {
+  FixedString<32> backend{"grid_euclidean"};
   bool enabled{true};
   uint32_t sample_stride{2};
   uint32_t min_cluster_points{12};
   double grid_cell_size_m{0.012};
+  double cluster_radius_m{0.028};
   double min_x_base_m{0.10};
   double max_x_base_m{0.86};
   double max_abs_y_base_m{0.38};

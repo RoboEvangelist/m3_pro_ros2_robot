@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 #include "m3pro/core/fixed_containers.hpp"
 
@@ -87,11 +88,11 @@ struct Result {
   FixedString<128> detail{};
   T value{};
 
-  static constexpr Result<T> success(const T& val) noexcept {
+  static constexpr Result<T> success(T val) noexcept {
     Result<T> r;
     r.ok = true;
     r.code = StatusCode::kOk;
-    r.value = val;
+    r.value = std::move(val);
     return r;
   }
 
