@@ -43,6 +43,9 @@ enum class GraspSupervisorState : uint8_t {
   kPlaceDescend,
   kPlaceRelease,
   kReturnHome,
+  kReleaseAbandon,
+  kReleaseRetract,
+  kAbandoned,
   kSucceeded,
   kFailed,
 };
@@ -77,6 +80,12 @@ constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexc
       return "PLACE_RELEASE";
     case GraspSupervisorState::kReturnHome:
       return "RETURN_HOME";
+    case GraspSupervisorState::kReleaseAbandon:
+      return "RELEASE_ABANDON";
+    case GraspSupervisorState::kReleaseRetract:
+      return "RELEASE_RETRACT";
+    case GraspSupervisorState::kAbandoned:
+      return "ABANDONED";
     case GraspSupervisorState::kSucceeded:
       return "SUCCEEDED";
     case GraspSupervisorState::kFailed:
@@ -158,6 +167,7 @@ class GraspSupervisor {
       const double v3 = 0.0) noexcept;
   void enter_state(const GraspSupervisorState next, const uint64_t now_ns) noexcept;
   void fail(const StatusCode code, const uint64_t now_ns) noexcept;
+  void abandon(const StatusCode code, const uint64_t now_ns) noexcept;
   void stop_base() noexcept;
   void restore_init_if_observing() noexcept;
   bool collect_consistent_sample(
@@ -188,6 +198,10 @@ class GraspSupervisor {
       const uint64_t state_elapsed_ms,
       const ArmConfigurationSnapshot& arm_snapshot,
       const BlockMeasurement3D* latest_measurement) noexcept;
+  void tick_release_abandon(
+      const uint64_t now_ns,
+      const uint64_t state_elapsed_ms,
+      const ArmConfigurationSnapshot& arm_snapshot) noexcept;
   void step_arm_phase(
       const uint64_t now_ns,
       const uint64_t state_elapsed_ms,

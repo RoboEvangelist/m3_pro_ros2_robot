@@ -251,4 +251,46 @@ void GraspSupervisor::tick_settle_remeasure(
   }
 }
 
+void GraspSupervisor::restore_init_if_observing() noexcept {
+  if (cfg_.dry_run || !approach_observe_sent_ ||
+      (state_ != GraspSupervisorState::kAcquireTarget &&
+       state_ != GraspSupervisorState::kApproachBase &&
+       state_ != GraspSupervisorState::kSettleRemeasure) ||
+      kin_ == nullptr || !kin_->initialized() || arm_sink_ == nullptr) {
+    return;
+  }
+  const auto& cal = kin_->calibration();
+  const bool safe =
+      (guard_ == nullptr) ||
+      guard_->check_trajectory(
+          *kin_, cal.arm.approach_observe_kin_deg, cal.gripper.open_deg,
+          cal.arm.init_kin_deg, cal.gripper.open_deg).safe;
+  if (safe) {
+    arm_sink_->send_arm6_wire(
+        kin_to_wire(cal.arm.init_kin_deg, cal.gripper.open_deg, cal.arm.move_time_ms));
+  }
+  approach_observe_sent_ = false;
+}
+
+void GraspSupervisor::tick_release_abandon(
+    const uint64_t now_ns, const uint64_t state_elapsed_ms,
+    const ArmConfigurationSnapshot& arm_snapshot) noexcept {
+  const CalibrationConfig& calib = kin_->calibration();
+  if (state_ == GraspSupervisorState::kReleaseAbandon) {
+    step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, grasp_ik_.kin_deg,
+                   calib.gripper.open_deg, calib.arm.gripper_time_ms,
+                   StageId::kReleaseAbandon, GraspSupervisorState::kReleaseRetract);
+    return;
+  }
+  step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, calib.arm.init_kin_deg,
+                 calib.gripper.open_deg, calib.arm.move_time_ms,
+                 StageId::kReturnHome, GraspSupervisorState::kAbandoned);
+  if (state_ == GraspSupervisorState::kAbandoned) {
+    if (metrics_ != nullptr) {
+      metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
+    }
+    emit_trace(now_ns, StageId::kReleaseAbandon, last_error_);
+  }
+}
+
 }  // namespace m3pro::core

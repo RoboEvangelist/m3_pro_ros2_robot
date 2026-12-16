@@ -193,7 +193,7 @@ GripStepAction CompliantGripperController::step(
       const uint64_t step_ms = (now_ns >= last_step_ns_) ? ((now_ns - last_step_ns_) / kMsToNs) : 0ULL;
       if (static_cast<int64_t>(step_ms) >= p.step_period_ms) {
         if (current_deg_ >= max_target_deg_ - kSpringCapEpsDeg) {
-          return apply_relief_stop(now_ns, p, 0.0, GripCloseStopReason::kSpringCap,
+          return apply_relief_stop(now_ns, p, p.hold_relief_deg, GripCloseStopReason::kSpringCap,
                                    target_grip_deg_out, move_time_ms_out);
         }
         const double ratio = fresh ? std::clamp(load_a / p.target_grip_current_a, 0.0, 1.0) : 0.0;

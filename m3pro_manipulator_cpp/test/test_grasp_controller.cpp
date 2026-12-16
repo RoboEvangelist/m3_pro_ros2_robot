@@ -291,3 +291,56 @@ TEST(GraspControllerTest, AcquireTargetAutomaticallySearchesCloseZoneAndGrasps) 
   EXPECT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
   EXPECT_EQ(base_sink->nonzero_count, 0);
 }
+
+TEST(GraspControllerTest, StallBackoffEntersReleaseAbandonWithoutLiftingAndGuardsRetract) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>();
+  ik->init(kin, guard);
+  uint64_t now_ns = 4'000'000'000ULL;
+  const auto est = std::make_shared<ArmStateEstimator>();
+  est->init(kin, now_ns);
+  const auto arm_sink = std::make_shared<MockArmSink>(est, &now_ns);
+  const auto base_sink = std::make_shared<MockBaseSink>();
+  GraspSupervisorConfig cfg; cfg.dry_run = false;
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, arm_sink, base_sink, std::make_shared<NullTracer>(),
+           std::make_shared<PipelineMetrics>(), cfg);
+  BlockMeasurement3D wide_len = make_block(Eigen::Vector3d(0.21, 0.0, 0.03), 0.0, now_ns);
+  wide_len.length_m = 0.085;
+  bool saw_release = false, saw_retract = false;
+  ArmConfigurationSnapshot snap;
+  const auto run_until = [&](const GraspSupervisorState stop_st) {
+    sup.start_grasp(ColorId::kGreen, now_ns);
+    for (int i = 0; i < 300 && sup.state() != stop_st && sup.state() != GraspSupervisorState::kFailed; ++i) {
+      now_ns += 50'000'000ULL;
+      ASSERT_TRUE(est->snapshot(now_ns, snap));
+      if (sup.state() == GraspSupervisorState::kCloseGripper) sup.on_load_current_amps(0.45, now_ns);
+      wide_len.stamp_ns = now_ns;
+      sup.tick(now_ns, snap, &wide_len, true);
+      saw_release |= (sup.state() == GraspSupervisorState::kReleaseAbandon);
+      saw_retract |= (sup.state() == GraspSupervisorState::kReleaseRetract);
+      EXPECT_NE(sup.state(), GraspSupervisorState::kLift);
+    }
+  };
+  run_until(GraspSupervisorState::kAbandoned);
+  EXPECT_TRUE(saw_release && saw_retract);
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kAbandoned);
+  EXPECT_EQ(sup.last_error(), StatusCode::kStallAbandon);
+  EXPECT_EQ(sup.grip_stop_reason(), GripCloseStopReason::kStallBackoff);
+  for (const auto& cmd : arm_sink->commands) EXPECT_NE(cmd.joints_deg[1], 135);
+  EXPECT_EQ(arm_sink->commands.back().joints_deg[5], static_cast<int16_t>(cal.value.gripper.open_deg));
+
+  run_until(GraspSupervisorState::kReleaseRetract);
+  ASSERT_EQ(sup.state(), GraspSupervisorState::kReleaseRetract);
+  est->on_hardware_readback({90.0, 165.0, 90.0, 90.0, 90.0}, 30.0, now_ns);
+  now_ns += 50'000'000ULL;
+  ASSERT_TRUE(est->snapshot(now_ns, snap));
+  sup.tick(now_ns, snap, nullptr, true);
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kFailed);
+  EXPECT_EQ(sup.last_error(), StatusCode::kSelfCollision);
+}

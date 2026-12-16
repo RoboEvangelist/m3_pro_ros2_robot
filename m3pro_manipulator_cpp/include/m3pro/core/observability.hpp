@@ -32,6 +32,7 @@ enum class StageId : uint8_t {
   kPlaceDescend,
   kPlaceRelease,
   kReturnHome,
+  kReleaseAbandon,
   kSafetyReject,
   kDone,
   kAbort,
@@ -76,6 +77,8 @@ constexpr std::string_view stage_id_name(const StageId stage) noexcept {
       return "PLACE_RELEASE";
     case StageId::kReturnHome:
       return "RETURN_HOME";
+    case StageId::kReleaseAbandon:
+      return "RELEASE_ABANDON";
     case StageId::kSafetyReject:
       return "SAFETY_REJECT";
     case StageId::kDone:

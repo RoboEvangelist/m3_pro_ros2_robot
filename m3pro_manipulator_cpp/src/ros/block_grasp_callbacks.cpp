@@ -261,6 +261,7 @@ void BlockGraspNode::on_control_tick() {
     status_pub_->publish(status_msg_);
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
+        supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle) {
       has_external_bbox_ = false;
       last_tracked_meas_.valid = false;
@@ -273,7 +274,8 @@ void BlockGraspNode::publish_diagnostics() {
   arr.header.stamp = now();
   diagnostic_msgs::msg::DiagnosticStatus st;
   st.name = "m3pro_block_grasp";
-  st.level = (supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed)
+  st.level = (supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
+              supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned)
                  ? diagnostic_msgs::msg::DiagnosticStatus::WARN
                  : diagnostic_msgs::msg::DiagnosticStatus::OK;
   st.message = std::string(m3pro::core::grasp_state_name(supervisor_->state()));

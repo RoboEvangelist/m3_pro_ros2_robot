@@ -61,25 +61,14 @@ void GraspSupervisor::stop_base() noexcept {
   }
 }
 
-void GraspSupervisor::restore_init_if_observing() noexcept {
-  if (cfg_.dry_run || !approach_observe_sent_ ||
-      (state_ != GraspSupervisorState::kAcquireTarget &&
-       state_ != GraspSupervisorState::kApproachBase &&
-       state_ != GraspSupervisorState::kSettleRemeasure) ||
-      kin_ == nullptr || !kin_->initialized() || arm_sink_ == nullptr) {
-    return;
-  }
-  const auto& cal = kin_->calibration();
-  const bool safe =
-      (guard_ == nullptr) ||
-      guard_->check_trajectory(
-          *kin_, cal.arm.approach_observe_kin_deg, cal.gripper.open_deg,
-          cal.arm.init_kin_deg, cal.gripper.open_deg).safe;
-  if (safe) {
-    arm_sink_->send_arm6_wire(
-        kin_to_wire(cal.arm.init_kin_deg, cal.gripper.open_deg, cal.arm.move_time_ms));
-  }
-  approach_observe_sent_ = false;
+void GraspSupervisor::abandon(const StatusCode code, const uint64_t now_ns) noexcept {
+  stop_base();
+  restore_init_if_observing();
+  last_error_ = code;
+  state_ = GraspSupervisorState::kAbandoned;
+  state_enter_ns_ = now_ns;
+  if (metrics_ != nullptr) metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
+  emit_trace(now_ns, StageId::kReleaseAbandon, code);
 }
 
 void GraspSupervisor::fail(const StatusCode code, const uint64_t now_ns) noexcept {
@@ -226,6 +215,7 @@ void GraspSupervisor::tick(
 
   switch (state_) {
     case GraspSupervisorState::kIdle:
+    case GraspSupervisorState::kAbandoned:
     case GraspSupervisorState::kSucceeded:
     case GraspSupervisorState::kFailed:
       return;
@@ -281,6 +271,11 @@ void GraspSupervisor::tick(
         emit_trace(now_ns, StageId::kCompliantGrip, StatusCode::kOk, active_grip_hold_deg_,
                    compliant_gripper_.contact_deg(), compliant_gripper_.last_load_amps(),
                    static_cast<double>(rsn));
+        if (rsn == GripCloseStopReason::kStallBackoff) {
+          last_error_ = StatusCode::kStallAbandon;
+          enter_state(GraspSupervisorState::kReleaseAbandon, now_ns);
+          return;
+        }
         enter_state(GraspSupervisorState::kLift, now_ns);
       } else if (static_cast<int64_t>(elapsed_ms) > cfg_.arm_step_timeout_ms) {
         fail(StatusCode::kTimeout, now_ns);
@@ -333,6 +328,10 @@ void GraspSupervisor::tick(
       if (state_ == GraspSupervisorState::kSucceeded) {
         emit_trace(now_ns, StageId::kDone, StatusCode::kOk);
       }
+      return;
+    case GraspSupervisorState::kReleaseAbandon:
+    case GraspSupervisorState::kReleaseRetract:
+      tick_release_abandon(now_ns, elapsed_ms, arm_snapshot);
       return;
   }
 }
