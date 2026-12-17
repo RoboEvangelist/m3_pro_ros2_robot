@@ -134,6 +134,27 @@ class TestMissionMetricsEngine(unittest.TestCase):
     self.assertEqual(s["speed_and_bottlenecks"]["bottleneck_stage"], "detector_2d")
     self.assertEqual(s["safety"]["peripheral_lidar_intrusions"], 1)
 
+  def test_strict_encapsulation_and_python_throughput_gate(self) -> None:
+    eng = ML.MissionMetricsEngine(expected_objects=2)
+    for obj in (eng, MC.StageSpeedAndBottleneckCollector(), MC.QualityAndRepeatabilityCollector(), MC.SafetyVicinityCollector(), ML.AtomicJsonFileStore("/tmp/unused.json")):
+      self.assertTrue(all(k.startswith("_") for k in vars(obj)), msg=f"Public attr in {type(obj).__name__}: {vars(obj)}")
+    snap0 = eng.snapshot(0.0); snap0["mission_completion"]["picked"] = 999
+    self.assertEqual(eng.snapshot(0.0)["mission_completion"]["picked"], 0)
+    t0 = time.monotonic()
+    for i in range(1, 501):
+      eng.on_power_sample(11.5, 0.7, 0.1, i * 0.02)
+      eng.on_grasp_status({"trace_id": i, "state": "SUCCEEDED", "outcome": "PICKED", "plan_seq": i, "plan_us": 120.0, "conf": 0.9, "spread_mm": 1.2}, i * 0.02)
+    _ = eng.snapshot(10.0)
+    dt_eng = time.monotonic() - t0
+    self.assertLess(dt_eng, 0.15)
+    with tempfile.TemporaryDirectory() as tmpd:
+      jp = Path(tmpd) / "bench.json"
+      store = ML.AtomicJsonFileStore(str(jp))
+      t1 = time.monotonic()
+      self.assertTrue(store.save(eng.snapshot(10.0)))
+      self.assertLess(time.monotonic() - t1, 0.05)
+      self.assertEqual(list(Path(tmpd).iterdir()), [jp])
+
 
 if __name__ == "__main__":
   unittest.main()

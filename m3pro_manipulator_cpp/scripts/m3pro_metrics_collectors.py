@@ -45,6 +45,14 @@ class IMetricCollector(ABC):
     """Serialize current collector metrics into JSON-safe types."""
 
 
+class IMetricsStore(ABC):
+  """Abstract persistence port for mission metrics snapshots."""
+
+  @abstractmethod
+  def save(self, snapshot: dict) -> bool:
+    """Persist metrics snapshot dictionary."""
+
+
 class StageSpeedAndBottleneckCollector(IMetricCollector):
   """Measures per-stage latency, pick cycle times, and bottleneck stage share."""
 

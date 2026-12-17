@@ -17,6 +17,7 @@ from std_msgs.msg import Float32, String
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from m3pro_metrics_collectors import (
     IMetricCollector,
+    IMetricsStore,
     QualityAndRepeatabilityCollector,
     SafetyVicinityCollector,
     StageSpeedAndBottleneckCollector,
@@ -60,23 +61,37 @@ def write_single_json_atomic(target_path: str, payload: dict) -> bool:
     return False
 
 
+class AtomicJsonFileStore(IMetricsStore):
+  """Encapsulated single-file atomic JSON persistence adapter."""
+
+  def __init__(self, target_path: str) -> None:
+    self._target_path = str(target_path)
+
+  @property
+  def target_path(self) -> str:
+    return self._target_path
+
+  def save(self, snapshot: dict) -> bool:
+    return write_single_json_atomic(self._target_path, snapshot)
+
+
 class MissionMetricsEngine:
   """Tracks mission completion, entropy, planning us, attempts, and Joules/Wh."""
 
   def __init__(self, max_power_gap_sec: float = 2.0, plan_window: int = 256, expected_objects: int = 0) -> None:
-    self.mission_id = 1
+    self._mission_id = 1
     self._max_power_gap_s = max(0.05, float(max_power_gap_sec))
     self._start_s: Optional[float] = None
-    self.outcomes = {k: 0 for k in _OUTCOME_KEYS}
-    self.attempts_total, self.angle_retries, self.approach_retries = 0, 0, 0
+    self._outcomes = {k: 0 for k in _OUTCOME_KEYS}
+    self._attempts_total, self._angle_retries, self._approach_retries = 0, 0, 0
     self._active_trace_id: Optional[int] = None
     self._active_ang_retries, self._active_app_retries = 0, 0
     self._done_traces: deque[int] = deque(maxlen=256)
     self._last_plan_seq = 0
     self._plan_window: deque[float] = deque(maxlen=max(16, int(plan_window)))
-    self.plan_detections, self.plan_last_us, self.plan_sum_us, self.plan_max_us = 0, 0.0, 0.0, 0.0
+    self._plan_detections, self._plan_last_us, self._plan_sum_us, self._plan_max_us = 0, 0.0, 0.0, 0.0
     self._det_entropy_sum, self._spread_mm_sum = 0.0, 0.0
-    self.mission_total_j, self._current_attempt_j, self.last_attempt_j = 0.0, 0.0, 0.0
+    self._mission_total_j, self._current_attempt_j, self._last_attempt_j = 0.0, 0.0, 0.0
     self._prev_power_w = 0.0
     self._prev_power_s: Optional[float] = None
     self._collectors: list[IMetricCollector] = [
@@ -84,6 +99,10 @@ class MissionMetricsEngine:
         QualityAndRepeatabilityCollector(expected_objects=expected_objects),
         SafetyVicinityCollector(),
     ]
+
+  @property
+  def mission_id(self) -> int:
+    return self._mission_id
 
   def register_collector(self, collector: IMetricCollector) -> None:
     self._collectors.append(collector)
@@ -115,10 +134,19 @@ class MissionMetricsEngine:
     p_now = float(rail_v) * (max(0.0, float(soc_a)) + max(0.0, float(load_a)))
     if self._prev_power_s is not None and 0.0 < (now_s - self._prev_power_s) <= self._max_power_gap_s:
       de = 0.5 * (self._prev_power_w + p_now) * (now_s - self._prev_power_s)
-      self.mission_total_j += de
+      self._mission_total_j += de
       if self._active_trace_id is not None:
         self._current_attempt_j += de
     self._prev_power_w, self._prev_power_s = p_now, now_s
+
+  def _record_plan_sample(self, msg: dict) -> None:
+    p_us = max(0.0, float(msg.get("plan_us", 0.0)))
+    self._plan_window.append(p_us)
+    self._plan_detections += 1
+    self._plan_last_us, self._plan_sum_us = p_us, self._plan_sum_us + p_us
+    self._plan_max_us = max(self._plan_max_us, p_us)
+    self._det_entropy_sum += self.binary_shannon_entropy(float(msg.get("conf", 0.0)))
+    self._spread_mm_sum += max(0.0, float(msg.get("spread_mm", 0.0)))
 
   def on_grasp_status(self, msg: dict, now_s: float) -> bool:
     if self._start_s is None:
@@ -128,59 +156,53 @@ class MissionMetricsEngine:
     plan_seq = int(msg.get("plan_seq", 0))
     if plan_seq > self._last_plan_seq:
       self._last_plan_seq = plan_seq
-      p_us = max(0.0, float(msg.get("plan_us", 0.0)))
-      self._plan_window.append(p_us)
-      self.plan_detections += 1
-      self.plan_last_us, self.plan_sum_us = p_us, self.plan_sum_us + p_us
-      self.plan_max_us = max(self.plan_max_us, p_us)
-      self._det_entropy_sum += self.binary_shannon_entropy(float(msg.get("conf", 0.0)))
-      self._spread_mm_sum += max(0.0, float(msg.get("spread_mm", 0.0)))
+      self._record_plan_sample(msg)
     trace_id, outcome = int(msg.get("trace_id", 0)), str(msg.get("outcome", ""))
     if trace_id <= 0 or bool(msg.get("dry_run", False)) or bool(msg.get("place_only", False)) or trace_id in self._done_traces:
       return False
     if self._active_trace_id != trace_id:
-      self._active_trace_id = trace_id; self.attempts_total += 1
+      self._active_trace_id = trace_id; self._attempts_total += 1
       self._current_attempt_j, self._active_ang_retries, self._active_app_retries = 0.0, 0, 0
     ar, apr = max(0, int(msg.get("angle_retries", 0))), max(0, int(msg.get("approach_retries", 0)))
     if ar > self._active_ang_retries:
-      self.angle_retries += ar - self._active_ang_retries; self._active_ang_retries = ar
+      self._angle_retries += ar - self._active_ang_retries; self._active_ang_retries = ar
     if apr > self._active_app_retries:
-      self.approach_retries += apr - self._active_app_retries; self._active_app_retries = apr
-    if outcome in self.outcomes:
-      self.outcomes[outcome] += 1; self.last_attempt_j = self._current_attempt_j
+      self._approach_retries += apr - self._active_app_retries; self._active_app_retries = apr
+    if outcome in self._outcomes:
+      self._outcomes[outcome] += 1; self._last_attempt_j = self._current_attempt_j
       self._active_trace_id = None; self._done_traces.append(trace_id)
       return True
     return False
 
   def snapshot(self, now_s: float) -> dict:
-    picked, skipped, fault, estop = (self.outcomes[k] for k in _OUTCOME_KEYS)
+    picked, skipped, fault, estop = (self._outcomes[k] for k in _OUTCOME_KEYS)
     tot = picked + skipped + fault + estop
     elapsed_s = max(0.0, now_s - self._start_s) if self._start_s is not None else 0.0
-    plan_mean = (self.plan_sum_us / self.plan_detections) if self.plan_detections else 0.0
-    det_h = (self._det_entropy_sum / self.plan_detections) if self.plan_detections else 0.0
-    spr_mean = (self._spread_mm_sum / self.plan_detections) if self.plan_detections else 0.0
+    plan_mean = (self._plan_sum_us / self._plan_detections) if self._plan_detections else 0.0
+    det_h = (self._det_entropy_sum / self._plan_detections) if self._plan_detections else 0.0
+    spr_mean = (self._spread_mm_sum / self._plan_detections) if self._plan_detections else 0.0
     vals = sorted(self._plan_window)
     p95 = vals[((len(vals) - 1) * 95) // 100] if vals else 0.0
     out = {
-        "mission_id": self.mission_id, "updated_monotonic_s": round(elapsed_s, 3),
+        "mission_id": self._mission_id, "updated_monotonic_s": round(elapsed_s, 3),
         "mission_completion": {
             "targets_total": tot, "picked": picked, "rate": round(picked / max(1, tot), 4),
             "outcomes": {"picked": picked, "skipped": skipped, "fault": fault, "estop": estop}},
         "grasp_attempts": {
-            "total": self.attempts_total, "per_picked_object": round(self.attempts_total / max(1, picked), 3),
-            "angle_retries": self.angle_retries, "approach_retries": self.approach_retries},
+            "total": self._attempts_total, "per_picked_object": round(self._attempts_total / max(1, picked), 3),
+            "angle_retries": self._angle_retries, "approach_retries": self._approach_retries},
         "planning_time_us": {
-            "detections": self.plan_detections, "last": round(self.plan_last_us, 2),
-            "mean": round(plan_mean, 2), "p95": round(p95, 2), "max": round(self.plan_max_us, 2)},
+            "detections": self._plan_detections, "last": round(self._plan_last_us, 2),
+            "mean": round(plan_mean, 2), "p95": round(p95, 2), "max": round(self._plan_max_us, 2)},
         "entropy_bits": {
             "outcome_shannon": round(self.outcome_shannon_entropy((picked, skipped, fault, estop)), 4),
             "detection_binary_mean": round(det_h, 4), "pose_spread_mm_mean": round(spr_mean, 3)},
         "energy_joules": {
-            "mission_total_j": round(self.mission_total_j, 3),
-            "mission_total_wh": round(self.mission_total_j / _SECONDS_PER_HOUR, 5),
-            "per_grasp_attempt_j": round(self.mission_total_j / max(1, self.attempts_total), 3),
-            "per_picked_object_j": round(self.mission_total_j / max(1, picked), 3),
-            "last_attempt_j": round(self.last_attempt_j, 3)}}
+            "mission_total_j": round(self._mission_total_j, 3),
+            "mission_total_wh": round(self._mission_total_j / _SECONDS_PER_HOUR, 5),
+            "per_grasp_attempt_j": round(self._mission_total_j / max(1, self._attempts_total), 3),
+            "per_picked_object_j": round(self._mission_total_j / max(1, picked), 3),
+            "last_attempt_j": round(self._last_attempt_j, 3)}}
     for col in self._collectors:
       out[col.section_name] = col.snapshot()
     return out
@@ -189,12 +211,13 @@ class MissionMetricsEngine:
 class MetricsLoggerNode(Node):
   """Low-priority ROS 2 node maintaining a single overwritten JSON metrics snapshot."""
 
-  def __init__(self, *, parameter_overrides=None) -> None:
+  def __init__(self, *, parameter_overrides=None, store: Optional[IMetricsStore] = None) -> None:
     super().__init__("m3pro_metrics_logger", parameter_overrides=parameter_overrides or [])
     p = lambda n, d: self.declare_parameter(n, d).value
-    self._json_path = str(p("metrics_json_path", "/tmp/m3pro_metrics.json"))
+    json_path = str(p("metrics_json_path", "/tmp/m3pro_metrics.json"))
     flush_s = max(0.2, float(p("flush_period_sec", 2.0)))
-    self.engine = MissionMetricsEngine(
+    self._store: IMetricsStore = store if store is not None else AtomicJsonFileStore(json_path)
+    self._engine = MissionMetricsEngine(
         float(p("max_power_gap_sec", 2.0)),
         expected_objects=int(p("expected_scene_objects", 0)),
     )
@@ -209,29 +232,33 @@ class MetricsLoggerNode(Node):
     self.create_subscription(Float32, str(p("battery_topic", "/battery")), self._on_batt, 10)
     self._timer = self.create_timer(flush_s, self._on_timer)
 
+  @property
+  def engine(self) -> MissionMetricsEngine:
+    return self._engine
+
   def _on_soc(self, msg: Float32) -> None: self._soc_a = max(0.0, float(msg.data))
   def _on_load(self, msg: Float32) -> None: self._load_a = max(0.0, float(msg.data))
 
   def _on_rail(self, msg: Float32) -> None:
     self._has_fast_rail = True
-    self.engine.on_power_sample(float(msg.data), self._soc_a, self._load_a, time.monotonic())
+    self._engine.on_power_sample(float(msg.data), self._soc_a, self._load_a, time.monotonic())
     self._dirty = True
 
   def _on_batt(self, msg: Float32) -> None:
     if not self._has_fast_rail:
-      self.engine.on_power_sample(float(msg.data), 0.0, self._load_a, time.monotonic())
+      self._engine.on_power_sample(float(msg.data), 0.0, self._load_a, time.monotonic())
       self._dirty = True
 
   def _on_det_status(self, msg: String) -> None:
     try:
-      self.engine.on_detector_status(json.loads(msg.data))
+      self._engine.on_detector_status(json.loads(msg.data))
       self._dirty = True
     except ValueError:
       pass
 
   def _on_intrusion(self, msg: String) -> None:
     try:
-      self.engine.on_peripheral_intrusion(json.loads(msg.data))
+      self._engine.on_peripheral_intrusion(json.loads(msg.data))
       self._dirty = True
     except ValueError:
       pass
@@ -242,7 +269,7 @@ class MetricsLoggerNode(Node):
     except ValueError:
       return
     self._dirty = True
-    if self.engine.on_grasp_status(data, time.monotonic()):
+    if self._engine.on_grasp_status(data, time.monotonic()):
       self.flush_now()
 
   def _on_timer(self) -> None:
@@ -250,8 +277,8 @@ class MetricsLoggerNode(Node):
       self.flush_now()
 
   def flush_now(self) -> dict:
-    snap = self.engine.snapshot(time.monotonic())
-    write_single_json_atomic(self._json_path, snap)
+    snap = self._engine.snapshot(time.monotonic())
+    self._store.save(snap)
     self._pub.publish(String(data=json.dumps(snap)))
     self._dirty = False
     return snap
