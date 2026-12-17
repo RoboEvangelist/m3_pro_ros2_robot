@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -16,6 +17,8 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
 from std_msgs.msg import Float32, String
 PKG_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PKG_ROOT / "scripts"))
+import m3pro_metrics_collectors as MC
 SPEC = importlib.util.spec_from_file_location("m3pro_metrics_logger", PKG_ROOT / "scripts" / "m3pro_metrics_logger.py")
 assert SPEC is not None and SPEC.loader is not None
 ML = importlib.util.module_from_spec(SPEC)
@@ -86,6 +89,17 @@ class TestMissionMetricsEngine(unittest.TestCase):
       finally:
         ex.shutdown(); pub_node.destroy_node(); logger.destroy_node()
         if rclpy.ok(): rclpy.shutdown()
+
+  def test_pluggable_collectors_bottleneck_quality_and_safety(self) -> None:
+    spd = MC.StageSpeedAndBottleneckCollector()
+    spd.on_detector_status({"frames": 5, "last_latency_ms": 18.0})
+    spd.on_status({"trace_id": 1, "state": "ACQUIRE_TARGET", "outcome": "ACTIVE", "plan_seq": 1, "plan_us": 200.0}, 1.0)
+    spd.on_status({"trace_id": 1, "state": "APPROACH_BASE", "outcome": "ACTIVE", "plan_seq": 1}, 1.2)
+    spd.on_status({"trace_id": 1, "state": "CLOSE_GRIPPER", "outcome": "ACTIVE", "plan_seq": 1}, 2.5)
+    spd.on_status({"trace_id": 1, "state": "SUCCEEDED", "outcome": "PICKED", "plan_seq": 1}, 3.0)
+    ss = spd.snapshot()
+    self.assertEqual(ss["bottleneck_stage"], "base_approach")
+    self.assertAlmostEqual(ss["pick_cycle_mean_s"], 2.0, places=3)
 
 
 if __name__ == "__main__":
