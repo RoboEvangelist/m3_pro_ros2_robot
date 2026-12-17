@@ -2,11 +2,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <thread>
 #include <vector>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -40,10 +43,10 @@ BlockMeasurement3D make_red(double x, uint64_t t) {
   return BlockMeasurement3D{true, ColorId::kRed, {x, 0.0, 0.03}, {x, 0.0, 0.03}, x, x, 0.0, 0.046, 0.034, 0.045, 0.95, 320, 240, 120, t};
 }
 
-bool init_rig(SimRig& r, bool verify_en = false) {
+bool init_rig(SimRig& r, bool verify_en = false, int64_t hold_ms = 15000) {
   auto res = load_and_validate_calibration(cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
   if (!res.ok) return false;
-  r.cal = res.value; r.cal.gripper.verify_enabled = verify_en;
+  r.cal = res.value; r.cal.gripper.verify_enabled = verify_en; r.cal.supervisor.max_elevated_hold_ms = hold_ms;
   if (!r.kin->init_from_urdf(cfg_path("M3Pro.urdf"), r.cal).ok) return false;
   r.ik->init(r.kin, r.guard); r.est->init(r.kin, r.now_ns); r.sink = std::make_shared<FaultSink>(r.est, &r.now_ns);
   r.sup.init(r.kin, r.ik, r.guard, r.sink, r.sink, std::make_shared<NullTracer>(), std::make_shared<PipelineMetrics>(),
@@ -175,4 +178,72 @@ TEST_F(FaultMatrixTest, SensorDropoutsNanCloudWrongFrameAndStageLatencyQuantiles
   std::cout << "[BENCH] pc+ik+tick us: p50=" << lat_us[100] << " p95=" << lat_us[190] << " p99=" << lat_us[198] << std::endl;
   EXPECT_LT(lat_us[198], 5000.0);
   std::array<TraceEvent, 128> recent{}; EXPECT_EQ(tracer->copy_recent(recent), 64u);
+}
+
+TEST_F(FaultMatrixTest, AbandonedCooldownElevatedHoldAutoLowerAndPointCloudVerify) {
+  SimRig r; ASSERT_TRUE(init_rig(r, false, 600)); r.sup.start_grasp(ColorId::kRed, r.now_ns);
+  ArmConfigurationSnapshot snap;
+  for (int i = 0; i < 300 && r.sup.state() != GraspSupervisorState::kSucceeded; ++i) {
+    r.now_ns += 50'000'000ULL; ASSERT_TRUE(r.est->snapshot(r.now_ns, snap));
+    const BlockMeasurement3D m = make_red(0.21, r.now_ns); r.sup.tick(r.now_ns, snap, &m, false);
+  }
+  ASSERT_EQ(r.sup.state(), GraspSupervisorState::kSucceeded); EXPECT_TRUE(r.sup.holding_elevated());
+  bool saw_pre = false, saw_rel = false, saw_home = false;
+  for (int i = 0; i < 200 && !(saw_home && r.sup.state() == GraspSupervisorState::kSucceeded); ++i) {
+    r.now_ns += 50'000'000ULL; ASSERT_TRUE(r.est->snapshot(r.now_ns, snap)); r.sup.tick(r.now_ns, snap, nullptr, false);
+    saw_pre |= (r.sup.state() == GraspSupervisorState::kPlacePregrasp); saw_rel |= (r.sup.state() == GraspSupervisorState::kPlaceRelease);
+    saw_home |= (r.sup.state() == GraspSupervisorState::kReturnHome);
+  }
+  EXPECT_TRUE(saw_pre && saw_rel && saw_home); EXPECT_EQ(r.sup.state(), GraspSupervisorState::kSucceeded); EXPECT_FALSE(r.sup.holding_elevated());
+  EXPECT_EQ(r.sink->cmds.back().joints_deg[5], static_cast<int16_t>(r.cal.gripper.open_deg));
+  const std::size_t settled_cmds = r.sink->cmds.size();
+  for (int i = 0; i < 20; ++i) { r.now_ns += 50'000'000ULL; (void)r.est->snapshot(r.now_ns, snap); r.sup.tick(r.now_ns, snap, nullptr, false); }
+  EXPECT_EQ(r.sink->cmds.size(), settled_cmds);
+  std::ifstream src(cfg_path("manipulator_config.yaml")); std::ostringstream ss; ss << src.rdbuf(); std::string y = ss.str();
+  for (const auto& [f, t] : std::array<std::pair<const char*, const char*>, 9>{{{"verify_enabled: false", "verify_enabled: true"},
+           {"move_time_ms: 1800", "move_time_ms: 40"}, {"gripper_time_ms: 1500", "gripper_time_ms: 40"}, {"settle_margin_ms: 400", "settle_margin_ms: 0"},
+           {"pre_close_time_ms: 400", "pre_close_time_ms: 40"}, {"step_period_ms: 160", "step_period_ms: 40"}, {"step_settle_ms: 150", "step_settle_ms: 10"},
+           {"min_arm_motion_observe_ms: 100", "min_arm_motion_observe_ms: 10"}, {"max_slew_deg_per_sec: 90.0", "max_slew_deg_per_sec: 2000.0"}}}) {
+    const std::size_t pos = y.find(f); ASSERT_NE(pos, std::string::npos); y.replace(pos, std::string(f).size(), t);
+  }
+  const std::string tmp_cfg = "/tmp/m3pro_fault_matrix_cfg.yaml"; { std::ofstream dst(tmp_cfg); dst << y; }
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf")).append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"))
+      .append_parameter_override("config_yaml_path", tmp_cfg).append_parameter_override("dry_run", false)
+      .append_parameter_override("enable_image_subscription", false).arguments({"--ros-args", "-r", "__node:=fault_pc_verify_node"});
+  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  const auto tester = std::make_shared<rclcpp::Node>("fault_pc_verify_tester");
+  std::vector<std::string> statuses;
+  const auto sub_st = tester->create_subscription<std_msgs::msg::String>("/m3pro/grasp_status", 10, [&](const std_msgs::msg::String::SharedPtr m) { statuses.push_back(m->data); });
+  const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
+  const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);
+  const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
+  const auto pub_load = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/gripper_load_amps", 10);
+  rclcpp::executors::SingleThreadedExecutor exec; exec.add_node(grasp); exec.add_node(tester);
+  sensor_msgs::msg::CameraInfo ci; ci.width = 640; ci.height = 480; ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
+  r.est->init(r.kin, 1ULL); ASSERT_TRUE(r.est->snapshot(1ULL, snap));
+  std::vector<uint8_t> raw_wide, raw_two, raw_two_b, raw_lift(256U, 0U); uint32_t w_pts = 0, w2 = 0;
+  build_optical_cloud(r.cal, snap, 0.22, 0.00, 0.072, false, raw_wide, w_pts);
+  build_optical_cloud(r.cal, snap, 0.22, 0.00, 0.034, false, raw_two, w2);
+  build_optical_cloud(r.cal, snap, 0.20, 0.09, 0.034, false, raw_two_b, w2);
+  raw_two.insert(raw_two.end(), raw_two_b.begin(), raw_two_b.end()); w2 = static_cast<uint32_t>(raw_two.size() / 16U);
+  r.est->on_hardware_readback(r.cal.arm.lift_kin_deg, 130.0, r.now_ns); ASSERT_TRUE(r.est->snapshot(r.now_ns, snap));
+  const Eigen::Vector3d pcl = snap.cam_optical_pose_base.inverse().transform_point(snap.ee_pose_base.pos - r.cal.cartesian_offset_base);
+  for (int i = 0; i < 16; ++i) { const float v[3]{static_cast<float>(pcl.x() + 0.003 * ((i % 4) - 1.5)), static_cast<float>(pcl.y() + 0.003 * ((i / 4) - 1.5)), static_cast<float>(pcl.z())}; std::memcpy(raw_lift.data() + static_cast<std::size_t>(i) * 16U, v, 12U); }
+  const auto mk_pc = [](const std::vector<uint8_t>& d, uint32_t w) {
+    sensor_msgs::msg::PointCloud2 m; m.header.frame_id = "camera_color_optical_frame"; m.height = 1U; m.width = w; m.point_step = 16U; m.row_step = w * 16U; m.data = d;
+    const char* nms[4]{"x", "y", "z", "rgb"}; for (uint32_t i = 0; i < 4U; ++i) { sensor_msgs::msg::PointField f; f.name = nms[i]; f.offset = i * 4U; f.datatype = 7U; f.count = 1U; m.fields.push_back(f); } return m;
+  };
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("red"));
+  for (int i = 0; i < 20 && grasp->supervisor_state() != GraspSupervisorState::kAbandoned; ++i) { pub_ci->publish(ci); pub_pc->publish(mk_pc(raw_wide, w_pts)); exec.spin_some(); grasp->trigger_control_tick_now(); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+  EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kAbandoned); pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some();
+  for (int i = 0; i < 90 && grasp->supervisor_state() != GraspSupervisorState::kSucceeded && grasp->supervisor_state() != GraspSupervisorState::kFailed && grasp->supervisor_state() != GraspSupervisorState::kAbandoned; ++i) {
+    const auto st = grasp->supervisor_state(); pub_ci->publish(ci);
+    pub_pc->publish((st == GraspSupervisorState::kLift || st == GraspSupervisorState::kVerifyJaws) ? mk_pc(raw_lift, 16U) : mk_pc(raw_two, w2));
+    if (st == GraspSupervisorState::kCloseGripper) pub_load->publish(std_msgs::msg::Float32{}.set__data(0.16f));
+    exec.spin_some(); grasp->trigger_control_tick_now(); std::this_thread::sleep_for(std::chrono::milliseconds(12));
+  }
+  exec.spin_some(); std::remove(tmp_cfg.c_str()); EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kSucceeded); EXPECT_GT(grasp->latest_measurement().centroid_base.y(), 0.06);
+  std::string joined; for (const auto& x : statuses) joined += x;
+  EXPECT_NE(joined.find("\"outcome\":\"SKIPPED\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"PICKED\""), std::string::npos); EXPECT_NE(joined.find("\"det_src\":\"pc3d\""), std::string::npos);
 }

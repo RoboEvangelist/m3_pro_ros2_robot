@@ -331,6 +331,7 @@ void GraspSupervisor::tick_release_abandon(
       return;
     }
     if (metrics_ != nullptr) metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
+    record_target_cooldown(now_ns);
     emit_trace(now_ns, StageId::kReleaseAbandon, last_error_);
   }
 }

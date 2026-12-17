@@ -80,7 +80,7 @@ bool BlockGraspNode::select_best_cluster(
   int best_wide_idx = -1;
   for (std::size_t i = 0; i < cands.size(); ++i) {
     const auto& c = cands[i];
-    if (!c.valid) {
+    if (!c.valid || (!track_active && supervisor_->is_target_in_cooldown(c.centroid_base, now_ns))) {
       continue;
     }
     const double min_dim = (c.length_m > 0.0) ? std::min(c.width_m, c.length_m) : c.width_m;
@@ -122,9 +122,10 @@ bool BlockGraspNode::select_best_cluster(
   return false;
 }
 
-void BlockGraspNode::on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, const bool is_primary) {
+void BlockGraspNode::on_pointcloud(
+    const sensor_msgs::msg::PointCloud2::SharedPtr& msg, const bool is_primary) {
   const uint64_t t_start = steady_now_ns();
-  if (!pc_detector_) {
+  if (!pc_detector_ || !msg) {
     return;
   }
   if (is_primary) {
@@ -134,9 +135,10 @@ void BlockGraspNode::on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, con
   }
   last_pc_rx_ns_ = t_start;
   m3pro::core::PointCloud2View pc_view;
-  if (!build_pointcloud_view(msg, pc_view)) {
+  if (!build_pointcloud_view(*msg, pc_view)) {
     return;
   }
+  latest_pc_msg_ = msg;
   estimator_->snapshot(t_start, arm_snap_);
   const bool bbox_fresh =
       has_external_bbox_ && ((t_start - external_bbox_stamp_ns_) <= measurement_stale_ns_);
@@ -154,6 +156,7 @@ void BlockGraspNode::on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, con
     if (select_best_cluster(pc_clusters_, t_start, chosen)) {
       latest_meas_ = chosen;
       last_tracked_meas_ = chosen;
+      last_det_from_pc_ = true;
       publish_block_measurement(latest_meas_);
     }
   }
@@ -187,6 +190,7 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
     if (pose_estimator_->estimate_block_pose(
             external_bbox_, labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_,
             t_start, supervisor_->trace_id(), latest_meas_)) {
+      last_det_from_pc_ = false;
       publish_block_measurement(latest_meas_);
     }
   } else {
@@ -206,7 +210,8 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
       for (std::size_t i = 0; i < det_buf_.size(); ++i) {
         if (!pose_estimator_->estimate_block_pose(
                 det_buf_[i], labels, w, h, depth_view, color_intr_, depth_intr_, arm_snap_,
-                t_start, supervisor_->trace_id(), cand)) {
+                t_start, supervisor_->trace_id(), cand) ||
+            supervisor_->is_target_in_cooldown(cand.centroid_base, t_start)) {
           continue;
         }
         const double min_dim =
@@ -229,6 +234,7 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
         latest_meas_ = cand_wide;
       }
       if (latest_meas_.valid) {
+        last_det_from_pc_ = false;
         publish_block_measurement(latest_meas_);
       }
     }
@@ -255,15 +261,18 @@ void BlockGraspNode::on_control_tick() {
   estimator_->snapshot(t_now, arm_snap_);
   bool jaws_occupied = false;
   if (supervisor_->state() == m3pro::core::GraspSupervisorState::kVerifyJaws) {
-    m3pro::core::DepthImageView depth_view;
-    double ratio = 0.0;
+    m3pro::core::DepthImageView depth_view; m3pro::core::PointCloud2View pc_view;
+    double ratio = 0.0; uint32_t pc_pts = 0;
     if (build_depth_view(depth_view) && color_intr_.valid()) {
       jaws_occupied = pose_estimator_->verify_object_in_jaws(
           depth_view, color_intr_, depth_intr_, arm_snap_, ratio);
+    } else if (latest_pc_msg_ && (t_now - last_pc_rx_ns_) < measurement_stale_ns_ &&
+               build_pointcloud_view(*latest_pc_msg_, pc_view)) {
+      jaws_occupied = pose_estimator_->verify_object_in_jaws_pointcloud(pc_view, arm_snap_, pc_pts);
     }
     estimator_->set_object_detected_in_jaws(jaws_occupied);
   }
-  constexpr std::size_t kStatusJsonBufLen = 320;
+  constexpr std::size_t kStatusJsonBufLen = 448;
   const auto prev_state = supervisor_->state();
   const m3pro::core::BlockMeasurement3D* const meas_ptr =
       (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < measurement_stale_ns_)
@@ -275,21 +284,25 @@ void BlockGraspNode::on_control_tick() {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());
     const auto err_name = m3pro::core::status_code_name(supervisor_->last_error());
     const auto grip_stop = m3pro::core::grip_stop_reason_name(supervisor_->grip_stop_reason());
+    const auto outcome = m3pro::core::grasp_outcome_name(supervisor_->state(), supervisor_->last_error());
+    const char* const det_src = has_external_bbox_ ? "roi2d" : (last_det_from_pc_ ? "pc3d" : "hsv2d");
     char buf[kStatusJsonBufLen];
     std::snprintf(
         buf, sizeof(buf),
-        "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"dry_run\":%s,"
+        "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"outcome\":\"%.*s\","
+        "\"det_src\":\"%s\",\"conf\":%.2f,\"angle_idx\":%zu,\"dry_run\":%s,"
         "\"dist_m\":%.3f,\"target_xyz\":[%.3f,%.3f,%.3f],\"yaw_deg\":%.1f,"
-        "\"grip_deg\":%.1f,\"load_a\":%.3f,\"grip_stop\":\"%.*s\"}",
+        "\"grip_deg\":%.1f,\"jaw_obs_deg\":%.1f,\"load_a\":%.3f,\"grip_stop\":\"%.*s\",\"vetoes\":%lu}",
         static_cast<unsigned long>(supervisor_->trace_id()), static_cast<int>(st_name.size()),
         st_name.data(), static_cast<int>(err_name.size()), err_name.data(),
+        static_cast<int>(outcome.size()), outcome.data(), det_src,
+        supervisor_->locked_target().confidence, supervisor_->active_angle_index(),
         supervisor_->dry_run() ? "true" : "false", supervisor_->locked_target().euclidean_distance_m,
-        supervisor_->locked_target().centroid_base.x(),
-        supervisor_->locked_target().centroid_base.y(),
-        supervisor_->locked_target().centroid_base.z(),
-        supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg,
-        supervisor_->active_grip_hold_deg(), supervisor_->last_load_amps(),
-        static_cast<int>(grip_stop.size()), grip_stop.data());
+        supervisor_->locked_target().centroid_base.x(), supervisor_->locked_target().centroid_base.y(),
+        supervisor_->locked_target().centroid_base.z(), supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg,
+        supervisor_->active_grip_hold_deg(), arm_snap_.gripper.wire_deg, supervisor_->last_load_amps(),
+        static_cast<int>(grip_stop.size()), grip_stop.data(),
+        static_cast<unsigned long>(metrics_->safety_rejections.load()));
     status_msg_.data = buf;
     status_pub_->publish(status_msg_);
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||

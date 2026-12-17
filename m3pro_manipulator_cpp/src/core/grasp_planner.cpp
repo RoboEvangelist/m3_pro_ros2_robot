@@ -1,3 +1,4 @@
+#include "m3pro/core/grasp_controller.hpp"
 #include "m3pro/core/ik_solver.hpp"
 
 #include <algorithm>
@@ -183,6 +184,30 @@ bool GraspIkSolver::plan_safe_grasp_for_shape(
     return true;
   }
   status_out = StatusCode::kUnreachable;
+  return false;
+}
+
+void GraspSupervisor::record_target_cooldown(const uint64_t now_ns) noexcept {
+  if (kin_ == nullptr || !kin_->initialized() || !locked_target_.valid) return;
+  const int64_t cd_ms = kin_->calibration().supervisor.abandoned_cooldown_ms;
+  if (cd_ms <= 0) return;
+  const uint64_t exp_ns = now_ns + static_cast<uint64_t>(cd_ms) * kMsToNs;
+  cooldowns_[cooldown_write_idx_ & (kMaxTargetCooldowns - 1U)] =
+      TargetCooldownEntry{locked_target_.centroid_base, exp_ns, last_error_, true};
+  ++cooldown_write_idx_;
+}
+
+bool GraspSupervisor::is_target_in_cooldown(
+    const Eigen::Vector3d& pos_base, const uint64_t now_ns) const noexcept {
+  if (kin_ == nullptr || !kin_->initialized()) return false;
+  const double rad = kin_->calibration().supervisor.abandoned_cooldown_radius_m;
+  const double rad_sq = rad * rad;
+  for (const auto& e : cooldowns_) {
+    if (!e.active || now_ns >= e.expire_ns) continue;
+    const double dx = pos_base.x() - e.pos_base.x();
+    const double dy = pos_base.y() - e.pos_base.y();
+    if ((dx * dx + dy * dy) <= rad_sq) return true;
+  }
   return false;
 }
 

@@ -1,6 +1,7 @@
 #ifndef M3PRO_CORE_GRASP_CONTROLLER_HPP_
 #define M3PRO_CORE_GRASP_CONTROLLER_HPP_
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -97,6 +98,24 @@ constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexc
   return "UNKNOWN";
 }
 
+constexpr std::string_view grasp_outcome_name(
+    const GraspSupervisorState st, const StatusCode err) noexcept {
+  if (st == GraspSupervisorState::kSucceeded) return "PICKED";
+  if (st == GraspSupervisorState::kAbandoned) return "SKIPPED";
+  if (st == GraspSupervisorState::kFailed) return "FAULT_HOLD";
+  if (st == GraspSupervisorState::kIdle && err == StatusCode::kAborted) return "ESTOP";
+  return (st == GraspSupervisorState::kIdle) ? "IDLE" : "ACTIVE";
+}
+
+inline constexpr std::size_t kMaxTargetCooldowns = 8U;
+
+struct TargetCooldownEntry {
+  Eigen::Vector3d pos_base{Eigen::Vector3d::Zero()};
+  uint64_t expire_ns{0};
+  StatusCode reason{StatusCode::kOk};
+  bool active{false};
+};
+
 struct GraspSupervisorConfig {
   bool dry_run{true};
   uint32_t required_consistent_samples{3};
@@ -158,6 +177,9 @@ class GraspSupervisor {
   double active_grip_hold_deg() const noexcept { return active_grip_hold_deg_; }
   double last_load_amps() const noexcept { return compliant_gripper_.last_load_amps(); }
   GripCloseStopReason grip_stop_reason() const noexcept { return compliant_gripper_.stop_reason(); }
+  bool is_target_in_cooldown(const Eigen::Vector3d& pos_base, uint64_t now_ns) const noexcept;
+  bool holding_elevated() const noexcept { return holding_elevated_; }
+  std::size_t active_angle_index() const noexcept { return active_angle_idx_; }
   bool dry_run() const noexcept { return cfg_.dry_run; }
   void set_dry_run(const bool dry_run) noexcept { cfg_.dry_run = dry_run; }
 
@@ -171,6 +193,7 @@ class GraspSupervisor {
       const double v2 = 0.0,
       const double v3 = 0.0) noexcept;
   void enter_state(const GraspSupervisorState next, const uint64_t now_ns) noexcept;
+  void record_target_cooldown(const uint64_t now_ns) noexcept;
   void fail(const StatusCode code, const uint64_t now_ns) noexcept;
   void abandon(const StatusCode code, const uint64_t now_ns) noexcept;
   void stop_base() noexcept;
@@ -244,6 +267,9 @@ class GraspSupervisor {
   double effective_grasp_width_m_{0.035};
   std::size_t active_angle_idx_{0};
   int grasp_angle_attempt_{0};
+  bool holding_elevated_{false};
+  std::size_t cooldown_write_idx_{0};
+  std::array<TargetCooldownEntry, kMaxTargetCooldowns> cooldowns_{};
   CompliantGripperController compliant_gripper_{};
   FixedVec<BlockMeasurement3D, 8> sample_buf_{};
   BlockMeasurement3D locked_target_{};

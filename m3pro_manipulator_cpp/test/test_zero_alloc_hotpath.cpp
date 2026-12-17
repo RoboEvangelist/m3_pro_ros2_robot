@@ -173,6 +173,7 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
           snap.kin_deg, Eigen::Vector3d(0.20, 0.02, 0.03), 0.35, 30.0, 142.0, pre_sol, gr_sol);
       supervisor.on_rail_power_sample(11.15, 0.72, t_now);
       supervisor.on_load_current_amps(0.03, t_now);
+      (void)supervisor.is_target_in_cooldown(Eigen::Vector3d(0.22, 0.0, 0.03), t_now);
       supervisor.tick(t_now, snap, &meas, true);
     }
     hotpath_allocs = alloc_guard.count();

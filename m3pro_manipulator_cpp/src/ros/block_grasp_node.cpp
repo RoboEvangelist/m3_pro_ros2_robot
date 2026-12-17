@@ -139,12 +139,12 @@ BlockGraspNode::BlockGraspNode(
   }
   pc_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       decl_str("pointcloud_topic", "/camera/depth_registered/points"), sensor_qos,
-      [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, true); });
+      [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(msg, true); });
   const std::string fb_pc_topic = decl_str("fallback_pointcloud_topic", "/camera/depth/points");
   if (!fb_pc_topic.empty()) {
     pc_fallback_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         fb_pc_topic, sensor_qos,
-        [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(*msg, false); });
+        [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(msg, false); });
   }
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
       arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });

@@ -65,7 +65,7 @@ class BlockGraspNode final : public rclcpp::Node {
       const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands,
       uint64_t now_ns,
       m3pro::core::BlockMeasurement3D& out) const noexcept;
-  void on_pointcloud(const sensor_msgs::msg::PointCloud2& msg, bool is_primary);
+  void on_pointcloud(const sensor_msgs::msg::PointCloud2::SharedPtr& msg, bool is_primary);
   void on_color_image(const sensor_msgs::msg::Image& msg);
   void publish_block_measurement(const m3pro::core::BlockMeasurement3D& m);
   void on_control_tick();
@@ -94,6 +94,7 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};
+  bool last_det_from_pc_{false};
   double latest_soc_a_{0.0};
   uint64_t measurement_stale_ns_{0};
   uint64_t last_primary_pc_ns_{0};
@@ -101,6 +102,7 @@ class BlockGraspNode final : public rclcpp::Node {
   uint64_t external_bbox_stamp_ns_{0};
   m3pro::core::Detection2D external_bbox_{};
   sensor_msgs::msg::Image::SharedPtr latest_depth_msg_{};
+  sensor_msgs::msg::PointCloud2::SharedPtr latest_pc_msg_{};
 
   geometry_msgs::msg::PoseStamped block_pose_msg_{};
   std_msgs::msg::Float64 dist_msg_{};

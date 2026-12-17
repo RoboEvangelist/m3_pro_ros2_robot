@@ -25,6 +25,8 @@ void GraspSupervisor::init(
   cfg_ = cfg;
   state_ = GraspSupervisorState::kIdle;
   last_error_ = StatusCode::kOk;
+  holding_elevated_ = false;
+  cooldown_write_idx_ = 0; cooldowns_.fill(TargetCooldownEntry{});
   sample_buf_.clear();
   last_twist_ = Twist2D{};
 }
@@ -41,6 +43,10 @@ void GraspSupervisor::enter_state(const GraspSupervisorState next, const uint64_
   state_ = next;
   state_enter_ns_ = now_ns;
   arm_command_sent_ = false;
+  if (next == GraspSupervisorState::kLift) { holding_elevated_ = true; }
+  else if (next == GraspSupervisorState::kIdle || next == GraspSupervisorState::kAcquireTarget ||
+           next == GraspSupervisorState::kPlaceRelease || next == GraspSupervisorState::kReleaseAbandon ||
+           next == GraspSupervisorState::kAbandoned || next == GraspSupervisorState::kFailed) { holding_elevated_ = false; }
   if (next == GraspSupervisorState::kIdle || next == GraspSupervisorState::kAcquireTarget) {
     approach_observe_sent_ = false;
   }
@@ -64,6 +70,7 @@ void GraspSupervisor::stop_base() noexcept {
 void GraspSupervisor::abandon(const StatusCode code, const uint64_t now_ns) noexcept {
   stop_base();
   restore_init_if_observing();
+  record_target_cooldown(now_ns);
   last_error_ = code;
   state_ = GraspSupervisorState::kAbandoned;
   state_enter_ns_ = now_ns;
@@ -74,6 +81,7 @@ void GraspSupervisor::abandon(const StatusCode code, const uint64_t now_ns) noex
 void GraspSupervisor::fail(const StatusCode code, const uint64_t now_ns) noexcept {
   stop_base();
   restore_init_if_observing();
+  record_target_cooldown(now_ns);
   last_error_ = code;
   state_ = GraspSupervisorState::kFailed;
   state_enter_ns_ = now_ns;
@@ -206,8 +214,13 @@ void GraspSupervisor::tick(
   switch (state_) {
     case GraspSupervisorState::kIdle:
     case GraspSupervisorState::kAbandoned:
-    case GraspSupervisorState::kSucceeded:
     case GraspSupervisorState::kFailed:
+      return;
+    case GraspSupervisorState::kSucceeded:
+      if (holding_elevated_ && calib.supervisor.max_elevated_hold_ms > 0 &&
+          static_cast<int64_t>(elapsed_ms) >= calib.supervisor.max_elevated_hold_ms) {
+        holding_elevated_ = false; enter_state(GraspSupervisorState::kPlacePregrasp, now_ns);
+      }
       return;
     case GraspSupervisorState::kAcquireTarget:
       tick_acquire_target(now_ns, elapsed_ms, dt_s, arm_snapshot, latest_measurement);
