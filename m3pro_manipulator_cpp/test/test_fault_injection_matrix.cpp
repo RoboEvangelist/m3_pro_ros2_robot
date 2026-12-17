@@ -277,13 +277,19 @@ TEST_F(FaultMatrixTest, SimultaneousOwnersWatchdogEstopAndRingBufferDiagnostics)
   const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);
   const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
   const auto pub_vel = tester->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+  const auto pub_arm6 = tester->create_publisher<arm_msgs::msg::ArmJoints>("/arm6_joints", 10);
+  const auto pub_arm1 = tester->create_publisher<arm_msgs::msg::ArmJoint>("/arm_joint", 10);
+  const auto pub_bat = tester->create_publisher<std_msgs::msg::Float32>("/battery", 10);
   const auto pub_rv = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/rail_voltage_v", 10);
   const auto pub_sc = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/soc_current_a", 10);
+  const auto find_kv = [&](const char* k) -> std::string { for (const auto& kv : last_diag.status[0].values) if (kv.key == k) return kv.value; return {}; };
   rclcpp::executors::SingleThreadedExecutor exec; exec.add_node(grasp); exec.add_node(tester);
   sensor_msgs::msg::CameraInfo ci; ci.width = 640; ci.height = 480; ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
   std::vector<uint8_t> raw_pc; uint32_t w_pts = 0; build_optical_cloud(r.cal, snap, 0.65, 0.0, 0.035, false, raw_pc, w_pts);
   sensor_msgs::msg::PointCloud2 pc; pc.header.frame_id = "camera_color_optical_frame"; pc.height = 1U; pc.width = w_pts; pc.point_step = 16U; pc.row_step = w_pts * 16U; pc.data = raw_pc;
   const char* nms[4]{"x", "y", "z", "rgb"}; for (uint32_t i = 0; i < 4U; ++i) { sensor_msgs::msg::PointField f; f.name = nms[i]; f.offset = i * 4U; f.datatype = 7U; f.count = 1U; pc.fields.push_back(f); }
+  pub_bat->publish(std_msgs::msg::Float32{}.set__data(11.0f)); exec.spin_some(); grasp->trigger_control_tick_now(); exec.spin_some();
+  ASSERT_FALSE(last_diag.status.empty()); EXPECT_EQ(find_kv("grip_telemetry_source"), "battery_fallback");
   pub_sc->publish(std_msgs::msg::Float32{}.set__data(0.5f)); pub_rv->publish(std_msgs::msg::Float32{}.set__data(11.2f));
   pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some();
   for (int i = 0; i < 12 && grasp->supervisor_state() != GraspSupervisorState::kApproachBase; ++i) {
@@ -298,6 +304,11 @@ TEST_F(FaultMatrixTest, SimultaneousOwnersWatchdogEstopAndRingBufferDiagnostics)
   grasp->command_sink().send_cmd_vel({0.10, 0.0, 0.0}); grasp->command_sink().send_arm6_wire(kin_to_wire({90.0, 125.0, 0.0, 5.0, 90.0}, 30.0, 500));
   EXPECT_EQ(grasp->metrics().safety_rejections.load(), vetoes_before + 2u);
   pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some(); EXPECT_FALSE(grasp->command_sink().estop_latched());
+  pub_arm6->publish(arm_msgs::msg::ArmJoints{}.set__joint1(95).set__joint2(130).set__joint3(0).set__joint4(5).set__joint5(90).set__joint6(30).set__time(500));
+  exec.spin_some(); EXPECT_EQ(grasp->metrics().command_conflicts.load(), 2u); EXPECT_TRUE(grasp->command_sink().estop_latched());
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some();
+  pub_arm1->publish(arm_msgs::msg::ArmJoint{}.set__id(6).set__joint(80).set__time(300));
+  exec.spin_some(); EXPECT_EQ(grasp->metrics().command_conflicts.load(), 3u); EXPECT_TRUE(grasp->command_sink().estop_latched());
   pub_prompt->publish(std_msgs::msg::String{}.set__data("abort")); exec.spin_some(); grasp->command_sink().set_estop_latched(false);
   grasp->command_sink().send_cmd_vel({0.08, 0.0, 0.0}); exec.spin_some();
   EXPECT_TRUE(grasp->command_sink().step_watchdog(m3pro::ros::steady_now_ns() + 400'000'000ULL));
@@ -306,7 +317,14 @@ TEST_F(FaultMatrixTest, SimultaneousOwnersWatchdogEstopAndRingBufferDiagnostics)
   std::string joined; for (const auto& s : statuses) joined += s;
   EXPECT_NE(joined.find("\"error\":\"COMMAND_CONFLICT\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"ESTOP\""), std::string::npos);
   ASSERT_FALSE(last_diag.status.empty());
-  const auto find_kv = [&](const char* k) -> std::string { for (const auto& kv : last_diag.status[0].values) if (kv.key == k) return kv.value; return {}; };
   EXPECT_FALSE(find_kv("recent_trace").empty()); EXPECT_EQ(find_kv("grip_telemetry_source"), "ina3221_sag");
-  EXPECT_EQ(find_kv("command_conflicts"), "1"); EXPECT_EQ(find_kv("watchdog_stops"), "1");
+  EXPECT_EQ(find_kv("command_conflicts"), "3"); EXPECT_EQ(find_kv("watchdog_stops"), "1");
+  {
+    m3pro::ros::RosCommandSink scoped_sink(pub_arm6, pub_vel, r.kin, r.guard, r.est, std::make_shared<PipelineMetrics>(), tester->get_logger());
+    scoped_sink.send_cmd_vel({0.07, 0.0, 0.0});
+    for (int i = 0; i < 10 && std::fabs(last_tw.linear.x - 0.07) > 1e-4; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); exec.spin_some(); }
+    EXPECT_NEAR(last_tw.linear.x, 0.07, 1e-4);
+  }
+  for (int i = 0; i < 10 && std::fabs(last_tw.linear.x) > 1e-6; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); exec.spin_some(); }
+  EXPECT_DOUBLE_EQ(last_tw.linear.x, 0.0);
 }

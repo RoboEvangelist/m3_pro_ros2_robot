@@ -201,3 +201,27 @@ TEST(CompliantGripperTest, StaleTelemetryMidCloseStopsAndBacksOff) {
   }
   EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kTelemetryStale);
 }
+
+TEST(CompliantGripperTest, TelemetryStatusProvenanceFreshnessAndStaleAge) {
+  EXPECT_EQ(grip_telemetry_source_name(GripTelemetrySource::kNone), "none");
+  EXPECT_EQ(grip_telemetry_source_name(GripTelemetrySource::kDirectAmps), "direct_amps");
+  EXPECT_EQ(grip_telemetry_source_name(GripTelemetrySource::kRailSag), "ina3221_sag");
+  EXPECT_EQ(grip_telemetry_source_name(static_cast<GripTelemetrySource>(99)), "none");
+  std::shared_ptr<M3ProKinematics> kin;
+  const CalibrationConfig cal = load_cfg(kin);
+  CompliantGripperController ctrl;
+  const uint64_t t0 = 10'000'000'000ULL;
+  auto st = ctrl.telemetry_status(t0, cal.compliant_gripper);
+  EXPECT_EQ(st.source, GripTelemetrySource::kNone); EXPECT_FALSE(st.fresh); EXPECT_EQ(st.age_ms, 0u);
+  ctrl.on_rail_power(11.2, 0.5, t0, cal.compliant_gripper);
+  st = ctrl.telemetry_status(t0 + 20 * kMsToNs, cal.compliant_gripper);
+  EXPECT_EQ(st.source, GripTelemetrySource::kRailSag); EXPECT_TRUE(st.fresh); EXPECT_EQ(st.age_ms, 20u);
+  ctrl.on_direct_load_amps(0.09, t0 + 30 * kMsToNs, cal.compliant_gripper);
+  st = ctrl.telemetry_status(t0 + 40 * kMsToNs, cal.compliant_gripper);
+  EXPECT_EQ(st.source, GripTelemetrySource::kDirectAmps); EXPECT_TRUE(st.fresh); EXPECT_EQ(st.age_ms, 10u);
+  st = ctrl.telemetry_status(t0 + 900 * kMsToNs, cal.compliant_gripper);
+  EXPECT_EQ(st.source, GripTelemetrySource::kDirectAmps); EXPECT_FALSE(st.fresh); EXPECT_EQ(st.age_ms, 870u);
+  ctrl.on_rail_power(11.1, 0.4, t0 + 950 * kMsToNs, cal.compliant_gripper);
+  st = ctrl.telemetry_status(t0 + 2000 * kMsToNs, cal.compliant_gripper);
+  EXPECT_EQ(st.source, GripTelemetrySource::kRailSag); EXPECT_FALSE(st.fresh); EXPECT_EQ(st.age_ms, 1050u);
+}
