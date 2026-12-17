@@ -176,6 +176,8 @@ TEST(ZeroAllocHotpathTest, FullPipelineZeroHeapAllocations) {
       (void)supervisor.is_target_in_cooldown(Eigen::Vector3d(0.22, 0.0, 0.03), t_now);
       (void)supervisor.grip_telemetry_status(t_now);
       (void)supervisor.owns_actuation();
+      (void)supervisor.plan_seq(); (void)supervisor.last_plan_us(); (void)supervisor.last_spread_mm();
+      (void)supervisor.angle_retries(); (void)supervisor.approach_retries(); (void)supervisor.is_place_only();
       supervisor.tick(t_now, snap, &meas, true);
     }
     hotpath_allocs = alloc_guard.count();

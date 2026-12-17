@@ -1,6 +1,7 @@
 #include "m3pro/core/grasp_controller.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace m3pro::core {
@@ -43,26 +44,30 @@ bool GraspSupervisor::collect_consistent_sample(
   avg_out.horizontal_range_m = std::hypot(avg_out.centroid_base.x(), avg_out.centroid_base.y());
   avg_out.yaw_base_rad = wrap_angle_half_pi(0.5 * std::atan2(sin2, cos2));
   avg_out.length_m = len * inv_n; avg_out.width_m = wid * inv_n; avg_out.top_z_base_m = top_z * inv_n;
+  double spread_sum = 0.0;
+  for (std::size_t i = 0; i < sample_buf_.size(); ++i) spread_sum += (sample_buf_[i].centroid_base - avg_out.centroid_base).norm();
+  last_spread_mm_ = spread_sum * inv_n * kMToMm;
   return true;
 }
 
 bool GraspSupervisor::try_lock_and_plan(
     const uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement, bool& reachable_out) noexcept {
+  const auto t_plan0 = std::chrono::steady_clock::now();
   BlockMeasurement3D avg;
   if (!collect_consistent_sample(latest_measurement, avg)) {
     return false;
   }
   locked_target_ = avg;
-  if (metrics_ != nullptr) {
-    metrics_->ik_queries.fetch_add(1, std::memory_order_relaxed);
-  }
+  if (metrics_ != nullptr) metrics_->ik_queries.fetch_add(1, std::memory_order_relaxed);
   double cand_close = kin_->calibration().gripper.close_deg;
   StatusCode plan_status = StatusCode::kOk;
   reachable_out = ik_solver_->plan_safe_grasp_for_shape(
       arm_snapshot.kin_deg, locked_target_.centroid_base, locked_target_.yaw_base_rad,
       locked_target_.length_m, locked_target_.width_m, kin_->calibration().gripper.open_deg, 0U,
       pregrasp_ik_, grasp_ik_, effective_grasp_width_m_, cand_close, active_angle_idx_, plan_status);
+  last_plan_us_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_plan0).count();
+  ++plan_seq_;
   if (!reachable_out && plan_status == StatusCode::kObjectTooWide) {
     if (metrics_ != nullptr) metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
     emit_trace(now_ns, StageId::kSafetyReject, StatusCode::kObjectTooWide, locked_target_.width_m,
@@ -315,6 +320,7 @@ void GraspSupervisor::tick_release_abandon(
                  StageId::kReturnHome, GraspSupervisorState::kAbandoned);
   if (state_ == GraspSupervisorState::kAbandoned) {
     StatusCode retry_st = StatusCode::kOk;
+    const auto t_retry0 = std::chrono::steady_clock::now();
     if (last_error_ == StatusCode::kStallAbandon &&
         grasp_angle_attempt_ < cfg_.max_grasp_angle_retries &&
         ik_solver_->plan_safe_grasp_for_shape(
@@ -322,7 +328,8 @@ void GraspSupervisor::tick_release_abandon(
             locked_target_.length_m, locked_target_.width_m, calib.gripper.open_deg,
             active_angle_idx_ + 1U, pregrasp_ik_, grasp_ik_, effective_grasp_width_m_,
             adaptive_close_deg_, active_angle_idx_, retry_st)) {
-      ++grasp_angle_attempt_;
+      last_plan_us_ = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_retry0).count();
+      ++plan_seq_; ++grasp_angle_attempt_;
       last_error_ = StatusCode::kOk;
       if (metrics_ != nullptr) metrics_->ik_successes.fetch_add(1, std::memory_order_relaxed);
       emit_trace(now_ns, StageId::kSolveIk, StatusCode::kOk,

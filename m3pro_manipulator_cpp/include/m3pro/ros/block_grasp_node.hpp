@@ -97,6 +97,7 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   m3pro::core::GraspSupervisorState last_pub_state_{m3pro::core::GraspSupervisorState::kIdle};
   m3pro::core::StatusCode last_pub_err_{m3pro::core::StatusCode::kOk};
+  uint64_t last_pub_plan_seq_{0};
   bool enforce_single_owner_{true};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};

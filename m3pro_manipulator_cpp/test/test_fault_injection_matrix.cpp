@@ -316,6 +316,8 @@ TEST_F(FaultMatrixTest, SimultaneousOwnersWatchdogEstopAndRingBufferDiagnostics)
   grasp->trigger_control_tick_now(); exec.spin_some();
   std::string joined; for (const auto& s : statuses) joined += s;
   EXPECT_NE(joined.find("\"error\":\"COMMAND_CONFLICT\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"ESTOP\""), std::string::npos);
+  EXPECT_NE(joined.find("\"plan_us\":"), std::string::npos); EXPECT_NE(joined.find("\"spread_mm\":"), std::string::npos);
+  EXPECT_NE(joined.find("\"place_only\":false"), std::string::npos);
   ASSERT_FALSE(last_diag.status.empty());
   EXPECT_FALSE(find_kv("recent_trace").empty()); EXPECT_EQ(find_kv("grip_telemetry_source"), "ina3221_sag");
   EXPECT_EQ(find_kv("command_conflicts"), "3"); EXPECT_EQ(find_kv("watchdog_stops"), "1");

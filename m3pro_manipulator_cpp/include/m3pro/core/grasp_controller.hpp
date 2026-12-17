@@ -186,6 +186,12 @@ class GraspSupervisor {
   bool is_target_in_cooldown(const Eigen::Vector3d& pos_base, uint64_t now_ns) const noexcept;
   bool holding_elevated() const noexcept { return holding_elevated_; }
   std::size_t active_angle_index() const noexcept { return active_angle_idx_; }
+  uint64_t plan_seq() const noexcept { return plan_seq_; }
+  double last_plan_us() const noexcept { return last_plan_us_; }
+  double last_spread_mm() const noexcept { return last_spread_mm_; }
+  int angle_retries() const noexcept { return grasp_angle_attempt_; }
+  int approach_retries() const noexcept { return approach_retries_; }
+  bool is_place_only() const noexcept { return place_only_; }
   bool dry_run() const noexcept { return cfg_.dry_run; }
   void set_dry_run(const bool dry_run) noexcept { cfg_.dry_run = dry_run; }
   bool owns_actuation() const noexcept {
@@ -279,6 +285,9 @@ class GraspSupervisor {
   double effective_grasp_width_m_{0.035};
   std::size_t active_angle_idx_{0};
   int grasp_angle_attempt_{0};
+  uint64_t plan_seq_{0};
+  double last_plan_us_{0.0};
+  double last_spread_mm_{0.0};
   bool holding_elevated_{false};
   std::size_t cooldown_write_idx_{0};
   std::array<TargetCooldownEntry, kMaxTargetCooldowns> cooldowns_{};

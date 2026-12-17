@@ -272,7 +272,7 @@ void BlockGraspNode::on_control_tick() {
     }
     estimator_->set_object_detected_in_jaws(jaws_occupied);
   }
-  constexpr std::size_t kStatusJsonBufLen = 448;
+  constexpr std::size_t kStatusJsonBufLen = 576;
   const m3pro::core::BlockMeasurement3D* const meas_ptr =
       (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < measurement_stale_ns_)
           ? &latest_meas_
@@ -280,7 +280,8 @@ void BlockGraspNode::on_control_tick() {
   supervisor_->tick(t_now, arm_snap_, meas_ptr, jaws_occupied);
   (void)cmd_sink_->step_watchdog(t_now);
 
-  if (supervisor_->state() != last_pub_state_ || supervisor_->last_error() != last_pub_err_) {
+  if (supervisor_->state() != last_pub_state_ || supervisor_->last_error() != last_pub_err_ ||
+      supervisor_->plan_seq() != last_pub_plan_seq_) {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());
     const auto err_name = m3pro::core::status_code_name(supervisor_->last_error());
     const auto grip_stop = m3pro::core::grip_stop_reason_name(supervisor_->grip_stop_reason());
@@ -292,7 +293,9 @@ void BlockGraspNode::on_control_tick() {
         "{\"trace_id\":%lu,\"state\":\"%.*s\",\"error\":\"%.*s\",\"outcome\":\"%.*s\","
         "\"det_src\":\"%s\",\"conf\":%.2f,\"angle_idx\":%zu,\"dry_run\":%s,"
         "\"dist_m\":%.3f,\"target_xyz\":[%.3f,%.3f,%.3f],\"yaw_deg\":%.1f,"
-        "\"grip_deg\":%.1f,\"jaw_obs_deg\":%.1f,\"load_a\":%.3f,\"grip_stop\":\"%.*s\",\"vetoes\":%lu}",
+        "\"grip_deg\":%.1f,\"jaw_obs_deg\":%.1f,\"load_a\":%.3f,\"grip_stop\":\"%.*s\","
+        "\"vetoes\":%lu,\"plan_seq\":%lu,\"plan_us\":%.2f,\"spread_mm\":%.2f,"
+        "\"angle_retries\":%d,\"approach_retries\":%d,\"place_only\":%s}",
         static_cast<unsigned long>(supervisor_->trace_id()), static_cast<int>(st_name.size()),
         st_name.data(), static_cast<int>(err_name.size()), err_name.data(),
         static_cast<int>(outcome.size()), outcome.data(), det_src,
@@ -302,10 +305,14 @@ void BlockGraspNode::on_control_tick() {
         supervisor_->locked_target().centroid_base.z(), supervisor_->locked_target().yaw_base_rad * m3pro::core::kRadToDeg,
         supervisor_->active_grip_hold_deg(), arm_snap_.gripper.wire_deg, supervisor_->last_load_amps(),
         static_cast<int>(grip_stop.size()), grip_stop.data(),
-        static_cast<unsigned long>(metrics_->safety_rejections.load()));
+        static_cast<unsigned long>(metrics_->safety_rejections.load()),
+        static_cast<unsigned long>(supervisor_->plan_seq()), supervisor_->last_plan_us(),
+        supervisor_->last_spread_mm(), supervisor_->angle_retries(),
+        supervisor_->approach_retries(), supervisor_->is_place_only() ? "true" : "false");
     status_msg_.data = buf;
     status_pub_->publish(status_msg_);
     last_pub_state_ = supervisor_->state(); last_pub_err_ = supervisor_->last_error();
+    last_pub_plan_seq_ = supervisor_->plan_seq();
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned ||
