@@ -273,14 +273,13 @@ void BlockGraspNode::on_control_tick() {
     estimator_->set_object_detected_in_jaws(jaws_occupied);
   }
   constexpr std::size_t kStatusJsonBufLen = 448;
-  const auto prev_state = supervisor_->state();
   const m3pro::core::BlockMeasurement3D* const meas_ptr =
       (latest_meas_.valid && (t_now - latest_meas_.stamp_ns) < measurement_stale_ns_)
           ? &latest_meas_
           : nullptr;
   supervisor_->tick(t_now, arm_snap_, meas_ptr, jaws_occupied);
 
-  if (supervisor_->state() != prev_state) {
+  if (supervisor_->state() != last_pub_state_ || supervisor_->last_error() != last_pub_err_) {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());
     const auto err_name = m3pro::core::status_code_name(supervisor_->last_error());
     const auto grip_stop = m3pro::core::grip_stop_reason_name(supervisor_->grip_stop_reason());
@@ -305,6 +304,7 @@ void BlockGraspNode::on_control_tick() {
         static_cast<unsigned long>(metrics_->safety_rejections.load()));
     status_msg_.data = buf;
     status_pub_->publish(status_msg_);
+    last_pub_state_ = supervisor_->state(); last_pub_err_ = supervisor_->last_error();
     if (supervisor_->state() == m3pro::core::GraspSupervisorState::kSucceeded ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned ||

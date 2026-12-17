@@ -176,7 +176,12 @@ TEST_F(FaultMatrixTest, SensorDropoutsNanCloudWrongFrameAndStageLatencyQuantiles
   }
   std::sort(lat_us.begin(), lat_us.end());
   std::cout << "[BENCH] pc+ik+tick us: p50=" << lat_us[100] << " p95=" << lat_us[190] << " p99=" << lat_us[198] << std::endl;
-  EXPECT_LT(lat_us[198], 5000.0);
+#ifdef __OPTIMIZE__
+  constexpr double kMaxP99Us = 5000.0;
+#else
+  constexpr double kMaxP99Us = 60000.0;
+#endif
+  EXPECT_LT(lat_us[198], kMaxP99Us);
   std::array<TraceEvent, 128> recent{}; EXPECT_EQ(tracer->copy_recent(recent), 64u);
 }
 
@@ -218,6 +223,7 @@ TEST_F(FaultMatrixTest, AbandonedCooldownElevatedHoldAutoLowerAndPointCloudVerif
   const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
   const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);
   const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
+  const auto pub_corner = tester->create_publisher<std_msgs::msg::Int16MultiArray>("/corner_xy", 10);
   const auto pub_load = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/gripper_load_amps", 10);
   rclcpp::executors::SingleThreadedExecutor exec; exec.add_node(grasp); exec.add_node(tester);
   sensor_msgs::msg::CameraInfo ci; ci.width = 640; ci.height = 480; ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
@@ -244,6 +250,11 @@ TEST_F(FaultMatrixTest, AbandonedCooldownElevatedHoldAutoLowerAndPointCloudVerif
     exec.spin_some(); grasp->trigger_control_tick_now(); std::this_thread::sleep_for(std::chrono::milliseconds(12));
   }
   exec.spin_some(); std::remove(tmp_cfg.c_str()); EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kSucceeded); EXPECT_GT(grasp->latest_measurement().centroid_base.y(), 0.06);
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("abort")); std::this_thread::sleep_for(std::chrono::milliseconds(5)); exec.spin_some(); grasp->trigger_control_tick_now();
+  std::this_thread::sleep_for(std::chrono::milliseconds(5)); exec.spin_some(); EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kIdle);
+  pub_corner->publish(std_msgs::msg::Int16MultiArray{}.set__data({280, 200, 360, 300})); std::this_thread::sleep_for(std::chrono::milliseconds(5)); exec.spin_some(); grasp->trigger_control_tick_now();
+  EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kIdle);
   std::string joined; for (const auto& x : statuses) joined += x;
-  EXPECT_NE(joined.find("\"outcome\":\"SKIPPED\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"PICKED\""), std::string::npos); EXPECT_NE(joined.find("\"det_src\":\"pc3d\""), std::string::npos);
+  EXPECT_NE(joined.find("\"outcome\":\"SKIPPED\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"PICKED\""), std::string::npos);
+  EXPECT_NE(joined.find("\"outcome\":\"ESTOP\""), std::string::npos); EXPECT_NE(joined.find("\"det_src\":\"pc3d\""), std::string::npos);
 }

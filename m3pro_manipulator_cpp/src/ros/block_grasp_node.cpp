@@ -257,7 +257,8 @@ void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
   external_bbox_.confidence = 1.0f;
   external_bbox_stamp_ns_ = t_now;
   has_external_bbox_ = true;
-  if (supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle) {
+  if (supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle &&
+      supervisor_->last_error() != m3pro::core::StatusCode::kAborted) {
     last_tracked_meas_.valid = false;
     supervisor_->start_grasp(m3pro::core::ColorId::kAny, t_now);
   }

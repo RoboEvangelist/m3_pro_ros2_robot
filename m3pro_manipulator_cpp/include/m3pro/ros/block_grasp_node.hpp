@@ -92,6 +92,8 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::BlockMeasurement3D latest_meas_{};
   m3pro::core::BlockMeasurement3D last_tracked_meas_{};
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
+  m3pro::core::GraspSupervisorState last_pub_state_{m3pro::core::GraspSupervisorState::kIdle};
+  m3pro::core::StatusCode last_pub_err_{m3pro::core::StatusCode::kOk};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};
   bool last_det_from_pc_{false};

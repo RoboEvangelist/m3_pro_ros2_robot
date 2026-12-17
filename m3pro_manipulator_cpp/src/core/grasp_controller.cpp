@@ -70,8 +70,8 @@ void GraspSupervisor::stop_base() noexcept {
 void GraspSupervisor::abandon(const StatusCode code, const uint64_t now_ns) noexcept {
   stop_base();
   restore_init_if_observing();
-  record_target_cooldown(now_ns);
   last_error_ = code;
+  record_target_cooldown(now_ns);
   state_ = GraspSupervisorState::kAbandoned;
   state_enter_ns_ = now_ns;
   if (metrics_ != nullptr) metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
@@ -81,8 +81,8 @@ void GraspSupervisor::abandon(const StatusCode code, const uint64_t now_ns) noex
 void GraspSupervisor::fail(const StatusCode code, const uint64_t now_ns) noexcept {
   stop_base();
   restore_init_if_observing();
-  record_target_cooldown(now_ns);
   last_error_ = code;
+  record_target_cooldown(now_ns);
   state_ = GraspSupervisorState::kFailed;
   state_enter_ns_ = now_ns;
   if (metrics_ != nullptr) {

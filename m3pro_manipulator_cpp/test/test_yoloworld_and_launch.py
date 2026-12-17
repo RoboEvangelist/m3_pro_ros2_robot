@@ -114,6 +114,12 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     node._on_image(img)
     self.assertEqual(calls["n"], 1)  # Paused so GPU load does not bias INA3221 grip sensing.
 
+    for st in ("LOWER_ABANDON", "RELEASE_ABANDON", "RELEASE_RETRACT", "ABANDONED", "FAILED", "IDLE"):
+      node._on_status(String(data=json.dumps({"state": st})))
+      node._last_infer_s = 0.0
+      node._on_image(img)
+    self.assertEqual(calls["n"], 1)
+
     node._on_status(String(data=json.dumps({"state": "ACQUIRE_TARGET"})))
     node._last_infer_s = 0.0
     node._on_image(img)
@@ -123,6 +129,10 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     node._last_infer_s = 0.0
     node._on_image(img)
     self.assertEqual(calls["n"], 2)
+    node._on_prompt(String(data="red cylinder"))
+    node._last_infer_s = 0.0
+    node._on_image(img)
+    self.assertEqual(calls["n"], 3)
     obs.destroy_node()
     node.destroy_node()
 
