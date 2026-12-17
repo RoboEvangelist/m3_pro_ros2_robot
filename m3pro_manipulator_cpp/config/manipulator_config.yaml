@@ -64,15 +64,15 @@ workspace:
   # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
   min_reach_r_m: 0.13
   max_reach_r_m: 0.258
-  sweet_spot_x_m: 0.224
+  sweet_spot_x_m: 0.194
   sweet_spot_y_tol_m: 0.042
   min_grasp_z_m: 0.012
   max_grasp_z_m: 0.28
   min_link_z_m: 0.045
   pregrasp_z_offset_m: 0.075
-  grasp_x_offset_m: 0.002
+  grasp_x_offset_m: 0.008
   grasp_y_offset_m: 0.000
-  grasp_z_offset_m: -0.004
+  grasp_z_offset_m: -0.005
 
 base_approach:
   kp_x: 0.55
@@ -83,7 +83,7 @@ base_approach:
   max_wz_rps: 0.35
   max_accel_linear_mps2: 0.40
   max_accel_angular_rps2: 0.80
-  x_tol_m: 0.020
+  x_tol_m: 0.012
   y_tol_m: 0.038
   yaw_tol_rad: 0.12
   target_lost_timeout_ms: 1500
