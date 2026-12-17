@@ -44,11 +44,11 @@ DEFAULT_METRICS_JSON_PATH = "/tmp/m3pro_metrics.json"
 
 
 def format_metrics_summary(data: dict) -> str:
-  """Render human-readable mission completion, latency, entropy, and energy metrics."""
+  """Render human-readable mission, speed, quality, safety, entropy, and energy metrics."""
   mc = data.get("mission_completion", {}); oc = mc.get("outcomes", {})
   ga = data.get("grasp_attempts", {}); pt = data.get("planning_time_us", {})
   en = data.get("entropy_bits", {}); ej = data.get("energy_joules", {})
-  return "\n".join([
+  lines = [
       "=== M3 Pro Mission Metrics ===",
       f"Completion : {mc.get('picked', 0)}/{mc.get('targets_total', 0)} "
       f"({100.0 * float(mc.get('rate', 0.0)):.1f}%) "
@@ -62,7 +62,23 @@ def format_metrics_summary(data: dict) -> str:
       f"det_mean={en.get('detection_binary_mean', 0.0)} bits, spread={en.get('pose_spread_mm_mean', 0.0)} mm",
       f"Energy     : total={ej.get('mission_total_j', 0.0)} J ({ej.get('mission_total_wh', 0.0)} Wh), "
       f"per_attempt={ej.get('per_grasp_attempt_j', 0.0)} J, per_pick={ej.get('per_picked_object_j', 0.0)} J",
-  ])
+  ]
+  qr, sp, sf = data.get("quality_and_repeatability"), data.get("speed_and_bottlenecks"), data.get("safety")
+  if qr:
+    lines.append(
+        f"Quality    : det P/R={qr.get('detection_precision', 0.0)}/{qr.get('detection_recall', 0.0)}, "
+        f"grasp P/R={qr.get('grasping_precision', 0.0)}/{qr.get('grasping_recall', 0.0)}, "
+        f"correct={qr.get('grasping_correctness', 0.0)}, spread_max={qr.get('pose_spread_mm_max', 0.0)} mm, "
+        f"plan_std={qr.get('plan_us_std', 0.0)} us")
+  if sp:
+    lines.append(
+        f"Bottleneck : stage={sp.get('bottleneck_stage', 'none')} "
+        f"({100.0 * float(sp.get('bottleneck_share', 0.0)):.1f}%), cycle_mean={sp.get('pick_cycle_mean_s', 0.0)} s")
+  if sf:
+    lines.append(
+        f"Safety     : vetoes={sf.get('safety_vetoes_total', 0)}, lift_overloads={sf.get('lift_overloads', 0)}, "
+        f"conflicts={sf.get('command_conflicts', 0)}, lidar_intrusions={sf.get('peripheral_lidar_intrusions', 0)}")
+  return "\n".join(lines)
 
 
 def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, float, float]:
@@ -119,84 +135,97 @@ class M3ProCliNode(Node):
   def _on_metrics(self, msg: String) -> None:
     self.mission_metrics = msg.data
 
-  def render_status(self) -> str:
-    lines = ["=== M3 Pro Manipulator Feedback ==="]
+  def _fmt_arm_and_gripper(self) -> list[str]:
+    lines: list[str] = []
     if self.joints is not None and len(self.joints.position) >= MIN_JOINTS_LEN:
-      kin_deg = [
-          round(math.degrees(p) + URDF_ZERO_OFFSET_DEG, 1)
-          for p in self.joints.position[:NUM_ARM_JOINTS]
-      ]
+      kin_deg = [round(math.degrees(p) + URDF_ZERO_OFFSET_DEG, 1) for p in self.joints.position[:NUM_ARM_JOINTS]]
       lines.append(f"Arm joints (kin deg) : j1..j5 = {kin_deg}")
     else:
       lines.append("Arm joints (kin deg) : <no /joint_states received>")
-
     if self.gripper is not None and len(self.gripper.data) >= MIN_GRIPPER_FIELDS:
       d = self.gripper.data
-      lines.append(
-          f"Gripper              : wire={d[0]:.1f} deg, rlink1={d[1]:.3f} rad, "
-          f"closure={d[2] * PERCENT_SCALE:.0f}%, aperture={d[3] * MM_PER_M:.1f} mm, "
-          f"moving={bool(d[4] > BOOL_FLAG_THRESHOLD)}, in_jaws={bool(d[5] > BOOL_FLAG_THRESHOLD)}"
-      )
+      lines.append(f"Gripper              : wire={d[0]:.1f} deg, rlink1={d[1]:.3f} rad, closure={d[2] * PERCENT_SCALE:.0f}%, aperture={d[3] * MM_PER_M:.1f} mm, moving={bool(d[4] > BOOL_FLAG_THRESHOLD)}, in_jaws={bool(d[5] > BOOL_FLAG_THRESHOLD)}")
     else:
       lines.append("Gripper              : <no /m3pro/gripper_state received>")
+    return lines
 
+  def _fmt_poses_and_metrics(self) -> list[str]:
+    lines: list[str] = []
     if self.ee_pose is not None:
-      p = self.ee_pose.pose.position
-      q = self.ee_pose.pose.orientation
+      p, q = self.ee_pose.pose.position, self.ee_pose.pose.orientation
       r, pit, y = _quat_to_rpy(q.x, q.y, q.z, q.w)
-      lines.append(
-          f"End-effector (base)  : xyz=({p.x:.4f}, {p.y:.4f}, {p.z:.4f}) m, "
-          f"rpy=({math.degrees(r):.1f}, {math.degrees(pit):.1f}, {math.degrees(y):.1f}) deg"
-      )
+      lines.append(f"End-effector (base)  : xyz=({p.x:.4f}, {p.y:.4f}, {p.z:.4f}) m, rpy=({math.degrees(r):.1f}, {math.degrees(pit):.1f}, {math.degrees(y):.1f}) deg")
     else:
       lines.append("End-effector (base)  : <no /m3pro/ee_pose received>")
-
     if self.block_pose is not None:
-      bp = self.block_pose.pose.position
-      bq = self.block_pose.pose.orientation
+      bp, bq = self.block_pose.pose.position, self.block_pose.pose.orientation
       _, _, byaw = _quat_to_rpy(bq.x, bq.y, bq.z, bq.w)
       dist = self.block_dist if self.block_dist is not None else math.hypot(bp.x, bp.y)
-      lines.append(
-          f"Detected block (base): xyz=({bp.x:.3f}, {bp.y:.3f}, {bp.z:.3f}) m, "
-          f"dist={dist:.3f} m, yaw={math.degrees(byaw):.1f} deg"
-      )
+      lines.append(f"Detected block (base): xyz=({bp.x:.3f}, {bp.y:.3f}, {bp.z:.3f}) m, dist={dist:.3f} m, yaw={math.degrees(byaw):.1f} deg")
     else:
       lines.append("Detected block (base): <none>")
-
     if self.grasp_status is not None:
       lines.append(f"Grasp supervisor     : {self.grasp_status}")
     if self.mission_metrics is not None:
       try:
         m = json.loads(self.mission_metrics)
-        lines.append(
-            f"Mission metrics      : picked={m['mission_completion']['picked']}/{m['mission_completion']['targets_total']}, "
-            f"attempts={m['grasp_attempts']['total']}, energy={m['energy_joules']['mission_total_j']} J"
-        )
+        lines.append(f"Mission metrics      : picked={m['mission_completion']['picked']}/{m['mission_completion']['targets_total']}, attempts={m['grasp_attempts']['total']}, energy={m['energy_joules']['mission_total_j']} J")
       except (ValueError, KeyError, TypeError):
         pass
-    return "\n".join(lines)
+    return lines
+
+  def render_status(self) -> str:
+    return "\n".join(["=== M3 Pro Manipulator Feedback ===", *self._fmt_arm_and_gripper(), *self._fmt_poses_and_metrics()])
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(description="M3 Pro manipulator status & grasp CLI.")
   sub = parser.add_subparsers(dest="cmd", required=True)
-
   st_p = sub.add_parser("status", help="Inspect live arm, gripper, EE pose, and block distance.")
   st_p.add_argument("--watch", action="store_true", help="Refresh status continuously.")
-  st_p.add_argument(
-      "--timeout", type=float, default=DEFAULT_STATUS_TIMEOUT_SEC, help="Wait timeout (seconds).")
-
+  st_p.add_argument("--timeout", type=float, default=DEFAULT_STATUS_TIMEOUT_SEC, help="Wait timeout (seconds).")
   gr_p = sub.add_parser("grab", help="Publish a grasp prompt on /grasp_prompt.")
   gr_p.add_argument("query", nargs="+", help="Target description, e.g. 'green block' or 'any'.")
-
   mt_p = sub.add_parser("metrics", help="Display single-JSON mission & grasp metrics.")
   mt_p.add_argument("--path", default=DEFAULT_METRICS_JSON_PATH, help="Metrics JSON file path.")
   mt_p.add_argument("--json", action="store_true", dest="raw_json", help="Print raw JSON output.")
   mt_p.add_argument("--timeout", type=float, default=DEFAULT_STATUS_TIMEOUT_SEC, help="ROS fallback timeout (seconds).")
-
   sub.add_parser("abort", help="Immediately abort grasp and zero /cmd_vel.")
-  args = parser.parse_args(argv)
+  return parser
 
+
+def _run_ros_cli(node: M3ProCliNode, args: argparse.Namespace) -> int:
+  if args.cmd == "metrics":
+    deadline = time.monotonic() + args.timeout
+    while rclpy.ok() and time.monotonic() < deadline and node.mission_metrics is None:
+      rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
+    if node.mission_metrics is None:
+      print(f"No metrics available at {args.path} or /m3pro/mission_metrics.")
+      return 1
+    data = json.loads(node.mission_metrics)
+    print(json.dumps(data, indent=2) if args.raw_json else format_metrics_summary(data))
+    return 0
+  if args.cmd == "status":
+    if args.watch:
+      while rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=WATCH_SPIN_TIMEOUT_SEC)
+        print("\033[2J\033[H" + node.render_status(), flush=True); time.sleep(WATCH_REFRESH_PERIOD_SEC)
+    deadline = time.monotonic() + args.timeout
+    while rclpy.ok() and time.monotonic() < deadline and not (node.joints and node.ee_pose and node.gripper):
+      rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
+    print(node.render_status())
+    return 0 if (node.joints is not None and node.ee_pose is not None) else 1
+  payload = "abort" if args.cmd == "abort" else " ".join(args.query)
+  end_wait = time.monotonic() + PUB_MATCH_TIMEOUT_SEC
+  while node.prompt_pub.get_subscription_count() == 0 and time.monotonic() < end_wait:
+    rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
+  node.prompt_pub.publish(String(data=payload)); rclpy.spin_once(node, timeout_sec=POST_PUB_SPIN_SEC)
+  print(f"Published /grasp_prompt: {payload!r}")
+  return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+  args = _build_arg_parser().parse_args(argv)
   if args.cmd == "metrics" and Path(args.path).is_file():
     try:
       data = json.loads(Path(args.path).read_text(encoding="utf-8"))
@@ -204,43 +233,10 @@ def main(argv: Optional[list[str]] = None) -> int:
       return 0
     except (OSError, ValueError):
       pass
-
   rclpy.init()
   node = M3ProCliNode()
   try:
-    if args.cmd == "metrics":
-      deadline = time.monotonic() + args.timeout
-      while rclpy.ok() and time.monotonic() < deadline and node.mission_metrics is None:
-        rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
-      if node.mission_metrics is None:
-        print(f"No metrics available at {args.path} or /m3pro/mission_metrics.")
-        return 1
-      data = json.loads(node.mission_metrics)
-      print(json.dumps(data, indent=2) if args.raw_json else format_metrics_summary(data))
-      return 0
-    if args.cmd == "status":
-      deadline = time.monotonic() + args.timeout
-      if args.watch:
-        while rclpy.ok():
-          rclpy.spin_once(node, timeout_sec=WATCH_SPIN_TIMEOUT_SEC)
-          print("\033[2J\033[H" + node.render_status(), flush=True)
-          time.sleep(WATCH_REFRESH_PERIOD_SEC)
-      else:
-        while rclpy.ok() and time.monotonic() < deadline:
-          rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
-          if node.joints is not None and node.ee_pose is not None and node.gripper is not None:
-            break
-        print(node.render_status())
-        return 0 if (node.joints is not None and node.ee_pose is not None) else 1
-
-    payload = "abort" if args.cmd == "abort" else " ".join(args.query)
-    end_wait = time.monotonic() + PUB_MATCH_TIMEOUT_SEC
-    while node.prompt_pub.get_subscription_count() == 0 and time.monotonic() < end_wait:
-      rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
-    node.prompt_pub.publish(String(data=payload))
-    rclpy.spin_once(node, timeout_sec=POST_PUB_SPIN_SEC)
-    print(f"Published /grasp_prompt: {payload!r}")
-    return 0
+    return _run_ros_cli(node, args)
   except KeyboardInterrupt:
     return 0
   finally:

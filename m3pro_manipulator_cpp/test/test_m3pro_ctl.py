@@ -224,6 +224,13 @@ class TestM3ProCtl(unittest.TestCase):
       jp.write_text('{"mission_completion":{"picked":2,"targets_total":3,"rate":0.6667,"outcomes":{"picked":2,"skipped":1,"fault":0,"estop":0}},"grasp_attempts":{"total":3,"per_picked_object":1.5,"angle_retries":1,"approach_retries":0},"planning_time_us":{"detections":5,"mean":120.0,"p95":150.0,"max":160.0},"entropy_bits":{"outcome_shannon":0.918,"detection_binary_mean":0.2,"pose_spread_mm_mean":1.8},"energy_joules":{"mission_total_j":450.0,"mission_total_wh":0.125,"per_grasp_attempt_j":150.0,"per_picked_object_j":225.0}}', encoding="utf-8")
       self.assertEqual(m3pro_ctl.main(["metrics", "--path", str(jp)]), 0)
       self.assertEqual(m3pro_ctl.main(["metrics", "--path", str(jp), "--json"]), 0)
+      rendered = m3pro_ctl.format_metrics_summary({
+          "quality_and_repeatability": {"detection_precision": 1.0, "detection_recall": 1.0, "grasping_precision": 0.5, "grasping_recall": 0.5, "grasping_correctness": 1.0, "pose_spread_mm_max": 2.0, "plan_us_std": 5.0},
+          "speed_and_bottlenecks": {"bottleneck_stage": "base_approach", "bottleneck_share": 0.7, "pick_cycle_mean_s": 8.0},
+          "safety": {"safety_vetoes_total": 1, "lift_overloads": 0, "command_conflicts": 0, "peripheral_lidar_intrusions": 2},
+      })
+      for tok in ("Quality", "Bottleneck", "Safety", "base_approach", "lidar_intrusions=2"):
+        self.assertIn(tok, rendered)
     if not rclpy.ok(): rclpy.init()
 
   def test_cli_live_status_roundtrip_and_prompt_delivery(self) -> None:
