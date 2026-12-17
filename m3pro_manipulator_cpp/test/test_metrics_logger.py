@@ -86,6 +86,8 @@ class TestMissionMetricsEngine(unittest.TestCase):
         disk = json.loads(jpath.read_text(encoding="utf-8"))
         self.assertEqual(disk["mission_completion"]["picked"], 1)
         self.assertGreater(disk["energy_joules"]["mission_total_j"], 0.1)
+        self.assertEqual(disk["quality_and_repeatability"]["grasping_correctness"], 1.0)
+        self.assertEqual(disk["safety"]["peripheral_lidar_intrusions"], 0)
       finally:
         ex.shutdown(); pub_node.destroy_node(); logger.destroy_node()
         if rclpy.ok(): rclpy.shutdown()
@@ -117,6 +119,20 @@ class TestMissionMetricsEngine(unittest.TestCase):
     self.assertAlmostEqual(qs["grasping_recall"], 0.5); self.assertAlmostEqual(qs["grasping_correctness"], 1.0)
     self.assertAlmostEqual(qs["pose_spread_mm_max"], 3.0); self.assertGreater(qs["plan_us_std"], 50.0)
     self.assertEqual(sfs["safety_vetoes_total"], 2); self.assertEqual(sfs["peripheral_lidar_intrusions"], 1)
+
+  def test_custom_collector_registration_and_engine_forwarding(self) -> None:
+    class _Custom(MC.IMetricCollector):
+      @property
+      def section_name(self) -> str: return "custom"
+      def snapshot(self) -> dict: return {"ok": True}
+    eng = ML.MissionMetricsEngine(expected_objects=1)
+    eng.register_collector(_Custom())
+    eng.on_detector_status({"frames": 2, "last_latency_ms": 12.5})
+    eng.on_peripheral_intrusion({"intrusion": True})
+    s = eng.snapshot(1.0)
+    self.assertEqual(s["custom"], {"ok": True})
+    self.assertEqual(s["speed_and_bottlenecks"]["bottleneck_stage"], "detector_2d")
+    self.assertEqual(s["safety"]["peripheral_lidar_intrusions"], 1)
 
 
 if __name__ == "__main__":

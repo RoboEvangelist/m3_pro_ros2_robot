@@ -6,12 +6,21 @@ from collections import deque
 import json
 import math
 import os
+import sys
 import time
 from typing import Optional
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float32, String
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from m3pro_metrics_collectors import (
+    IMetricCollector,
+    QualityAndRepeatabilityCollector,
+    SafetyVicinityCollector,
+    StageSpeedAndBottleneckCollector,
+)
 
 _ENTROPY_EPS = 1e-9
 _SECONDS_PER_HOUR = 3600.0
@@ -54,7 +63,7 @@ def write_single_json_atomic(target_path: str, payload: dict) -> bool:
 class MissionMetricsEngine:
   """Tracks mission completion, entropy, planning us, attempts, and Joules/Wh."""
 
-  def __init__(self, max_power_gap_sec: float = 2.0, plan_window: int = 256) -> None:
+  def __init__(self, max_power_gap_sec: float = 2.0, plan_window: int = 256, expected_objects: int = 0) -> None:
     self.mission_id = 1
     self._max_power_gap_s = max(0.05, float(max_power_gap_sec))
     self._start_s: Optional[float] = None
@@ -70,6 +79,22 @@ class MissionMetricsEngine:
     self.mission_total_j, self._current_attempt_j, self.last_attempt_j = 0.0, 0.0, 0.0
     self._prev_power_w = 0.0
     self._prev_power_s: Optional[float] = None
+    self._collectors: list[IMetricCollector] = [
+        StageSpeedAndBottleneckCollector(),
+        QualityAndRepeatabilityCollector(expected_objects=expected_objects),
+        SafetyVicinityCollector(),
+    ]
+
+  def register_collector(self, collector: IMetricCollector) -> None:
+    self._collectors.append(collector)
+
+  def on_detector_status(self, msg: dict) -> None:
+    for col in self._collectors:
+      col.on_detector_status(msg)
+
+  def on_peripheral_intrusion(self, msg: dict) -> None:
+    for col in self._collectors:
+      col.on_peripheral_intrusion(msg)
 
   @staticmethod
   def binary_shannon_entropy(p: float) -> float:
@@ -98,6 +123,8 @@ class MissionMetricsEngine:
   def on_grasp_status(self, msg: dict, now_s: float) -> bool:
     if self._start_s is None:
       self._start_s = now_s
+    for col in self._collectors:
+      col.on_status(msg, now_s)
     plan_seq = int(msg.get("plan_seq", 0))
     if plan_seq > self._last_plan_seq:
       self._last_plan_seq = plan_seq
@@ -134,7 +161,7 @@ class MissionMetricsEngine:
     spr_mean = (self._spread_mm_sum / self.plan_detections) if self.plan_detections else 0.0
     vals = sorted(self._plan_window)
     p95 = vals[((len(vals) - 1) * 95) // 100] if vals else 0.0
-    return {
+    out = {
         "mission_id": self.mission_id, "updated_monotonic_s": round(elapsed_s, 3),
         "mission_completion": {
             "targets_total": tot, "picked": picked, "rate": round(picked / max(1, tot), 4),
@@ -154,6 +181,9 @@ class MissionMetricsEngine:
             "per_grasp_attempt_j": round(self.mission_total_j / max(1, self.attempts_total), 3),
             "per_picked_object_j": round(self.mission_total_j / max(1, picked), 3),
             "last_attempt_j": round(self.last_attempt_j, 3)}}
+    for col in self._collectors:
+      out[col.section_name] = col.snapshot()
+    return out
 
 
 class MetricsLoggerNode(Node):
@@ -164,10 +194,15 @@ class MetricsLoggerNode(Node):
     p = lambda n, d: self.declare_parameter(n, d).value
     self._json_path = str(p("metrics_json_path", "/tmp/m3pro_metrics.json"))
     flush_s = max(0.2, float(p("flush_period_sec", 2.0)))
-    self.engine = MissionMetricsEngine(float(p("max_power_gap_sec", 2.0)))
+    self.engine = MissionMetricsEngine(
+        float(p("max_power_gap_sec", 2.0)),
+        expected_objects=int(p("expected_scene_objects", 0)),
+    )
     self._soc_a, self._load_a, self._has_fast_rail, self._dirty = 0.0, 0.0, False, True
     self._pub = self.create_publisher(String, str(p("metrics_topic", "/m3pro/mission_metrics")), 10)
     self.create_subscription(String, str(p("status_topic", "/m3pro/grasp_status")), self._on_status, 10)
+    self.create_subscription(String, str(p("detector_status_topic", "/m3pro/detector_2d_status")), self._on_det_status, 10)
+    self.create_subscription(String, str(p("peripheral_intrusion_topic", "/m3pro/peripheral_intrusion")), self._on_intrusion, 10)
     self.create_subscription(Float32, str(p("soc_current_topic", "/m3pro/soc_current_a")), self._on_soc, 10)
     self.create_subscription(Float32, str(p("gripper_load_topic", "/m3pro/gripper_load_amps")), self._on_load, 10)
     self.create_subscription(Float32, str(p("rail_voltage_topic", "/m3pro/rail_voltage_v")), self._on_rail, 10)
@@ -186,6 +221,20 @@ class MetricsLoggerNode(Node):
     if not self._has_fast_rail:
       self.engine.on_power_sample(float(msg.data), 0.0, self._load_a, time.monotonic())
       self._dirty = True
+
+  def _on_det_status(self, msg: String) -> None:
+    try:
+      self.engine.on_detector_status(json.loads(msg.data))
+      self._dirty = True
+    except ValueError:
+      pass
+
+  def _on_intrusion(self, msg: String) -> None:
+    try:
+      self.engine.on_peripheral_intrusion(json.loads(msg.data))
+      self._dirty = True
+    except ValueError:
+      pass
 
   def _on_status(self, msg: String) -> None:
     try:

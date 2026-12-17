@@ -59,8 +59,11 @@ m3pro_metrics_logger:
     metrics_json_path: "/tmp/m3pro_metrics.json"
     flush_period_sec: 2.0
     max_power_gap_sec: 2.0
+    expected_scene_objects: 0
     status_topic: "/m3pro/grasp_status"
     metrics_topic: "/m3pro/mission_metrics"
+    detector_status_topic: "/m3pro/detector_2d_status"
+    peripheral_intrusion_topic: "/m3pro/peripheral_intrusion"
     rail_voltage_topic: "/m3pro/rail_voltage_v"
     soc_current_topic: "/m3pro/soc_current_a"
     gripper_load_topic: "/m3pro/gripper_load_amps"
