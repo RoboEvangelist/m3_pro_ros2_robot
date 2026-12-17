@@ -7,9 +7,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 os.environ["ROS_DOMAIN_ID"] = "97"
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
+from std_msgs.msg import Float32, String
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("m3pro_metrics_logger", PKG_ROOT / "scripts" / "m3pro_metrics_logger.py")
 assert SPEC is not None and SPEC.loader is not None
@@ -45,6 +50,42 @@ class TestMissionMetricsEngine(unittest.TestCase):
       self.assertTrue(ML.write_single_json_atomic(str(jpath), eng.snapshot(t + 4.0)))
       self.assertEqual(list(Path(tmpd).iterdir()), [jpath])
       self.assertEqual(json.loads(jpath.read_text(encoding="utf-8"))["mission_completion"]["outcomes"]["skipped"], 1)
+
+
+  def test_metrics_logger_ros_node_overwrites_single_json(self) -> None:
+    rclpy.init()
+    with tempfile.TemporaryDirectory() as tmpd:
+      jpath = Path(tmpd) / "single.json"
+      logger = ML.MetricsLoggerNode(parameter_overrides=[
+          Parameter("metrics_json_path", Parameter.Type.STRING, str(jpath)),
+          Parameter("flush_period_sec", Parameter.Type.DOUBLE, 0.2)])
+      pub_node = rclpy.create_node("metrics_test_pub")
+      rx: list[dict] = []
+      pub_node.create_subscription(String, "/m3pro/mission_metrics", lambda m: rx.append(json.loads(m.data)), 10)
+      p_st = pub_node.create_publisher(String, "/m3pro/grasp_status", 10)
+      p_rv = pub_node.create_publisher(Float32, "/m3pro/rail_voltage_v", 10)
+      p_sc = pub_node.create_publisher(Float32, "/m3pro/soc_current_a", 10)
+      ex = SingleThreadedExecutor(); ex.add_node(logger); ex.add_node(pub_node)
+      try:
+        for _ in range(15):
+          ex.spin_once(timeout_sec=0.02)
+          if p_st.get_subscription_count() >= 1 and p_rv.get_subscription_count() >= 1 and p_sc.get_subscription_count() >= 1: break
+        p_sc.publish(Float32(data=1.0)); p_rv.publish(Float32(data=11.0))
+        p_st.publish(String(data=json.dumps({"trace_id": 1, "outcome": "ACTIVE", "dry_run": False, "place_only": False, "plan_seq": 1, "plan_us": 120.0, "conf": 0.9, "spread_mm": 1.5})))
+        for _ in range(10): ex.spin_once(timeout_sec=0.01)
+        time.sleep(0.05); p_rv.publish(Float32(data=11.0))
+        for _ in range(10): ex.spin_once(timeout_sec=0.01)
+        p_st.publish(String(data=json.dumps({"trace_id": 1, "outcome": "PICKED", "dry_run": False, "place_only": False, "plan_seq": 1})))
+        for _ in range(30):
+          ex.spin_once(timeout_sec=0.02)
+          if rx and jpath.exists(): break
+        self.assertEqual(list(Path(tmpd).iterdir()), [jpath])
+        disk = json.loads(jpath.read_text(encoding="utf-8"))
+        self.assertEqual(disk["mission_completion"]["picked"], 1)
+        self.assertGreater(disk["energy_joules"]["mission_total_j"], 0.1)
+      finally:
+        ex.shutdown(); pub_node.destroy_node(); logger.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()
 
 
 if __name__ == "__main__":

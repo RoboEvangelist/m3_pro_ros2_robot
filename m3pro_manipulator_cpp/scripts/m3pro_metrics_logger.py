@@ -6,11 +6,29 @@ from collections import deque
 import json
 import math
 import os
+import time
 from typing import Optional
+
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import Float32, String
 
 _ENTROPY_EPS = 1e-9
 _SECONDS_PER_HOUR = 3600.0
 _OUTCOME_KEYS = ("PICKED", "SKIPPED", "FAULT_HOLD", "ESTOP")
+
+
+def lower_process_priority() -> None:
+  """Set SCHED_IDLE or nice(+10) so metrics I/O never preempts control or perception."""
+  try:
+    os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    return
+  except (AttributeError, OSError):
+    pass
+  try:
+    os.nice(10)
+  except OSError:
+    pass
 
 
 def write_single_json_atomic(target_path: str, payload: dict) -> bool:
@@ -136,3 +154,75 @@ class MissionMetricsEngine:
             "per_grasp_attempt_j": round(self.mission_total_j / max(1, self.attempts_total), 3),
             "per_picked_object_j": round(self.mission_total_j / max(1, picked), 3),
             "last_attempt_j": round(self.last_attempt_j, 3)}}
+
+
+class MetricsLoggerNode(Node):
+  """Low-priority ROS 2 node maintaining a single overwritten JSON metrics snapshot."""
+
+  def __init__(self, *, parameter_overrides=None) -> None:
+    super().__init__("m3pro_metrics_logger", parameter_overrides=parameter_overrides or [])
+    p = lambda n, d: self.declare_parameter(n, d).value
+    self._json_path = str(p("metrics_json_path", "/tmp/m3pro_metrics.json"))
+    flush_s = max(0.2, float(p("flush_period_sec", 2.0)))
+    self.engine = MissionMetricsEngine(float(p("max_power_gap_sec", 2.0)))
+    self._soc_a, self._load_a, self._has_fast_rail, self._dirty = 0.0, 0.0, False, True
+    self._pub = self.create_publisher(String, str(p("metrics_topic", "/m3pro/mission_metrics")), 10)
+    self.create_subscription(String, str(p("status_topic", "/m3pro/grasp_status")), self._on_status, 10)
+    self.create_subscription(Float32, str(p("soc_current_topic", "/m3pro/soc_current_a")), self._on_soc, 10)
+    self.create_subscription(Float32, str(p("gripper_load_topic", "/m3pro/gripper_load_amps")), self._on_load, 10)
+    self.create_subscription(Float32, str(p("rail_voltage_topic", "/m3pro/rail_voltage_v")), self._on_rail, 10)
+    self.create_subscription(Float32, str(p("battery_topic", "/battery")), self._on_batt, 10)
+    self._timer = self.create_timer(flush_s, self._on_timer)
+
+  def _on_soc(self, msg: Float32) -> None: self._soc_a = max(0.0, float(msg.data))
+  def _on_load(self, msg: Float32) -> None: self._load_a = max(0.0, float(msg.data))
+
+  def _on_rail(self, msg: Float32) -> None:
+    self._has_fast_rail = True
+    self.engine.on_power_sample(float(msg.data), self._soc_a, self._load_a, time.monotonic())
+    self._dirty = True
+
+  def _on_batt(self, msg: Float32) -> None:
+    if not self._has_fast_rail:
+      self.engine.on_power_sample(float(msg.data), 0.0, self._load_a, time.monotonic())
+      self._dirty = True
+
+  def _on_status(self, msg: String) -> None:
+    try:
+      data = json.loads(msg.data)
+    except ValueError:
+      return
+    self._dirty = True
+    if self.engine.on_grasp_status(data, time.monotonic()):
+      self.flush_now()
+
+  def _on_timer(self) -> None:
+    if self._dirty:
+      self.flush_now()
+
+  def flush_now(self) -> dict:
+    snap = self.engine.snapshot(time.monotonic())
+    write_single_json_atomic(self._json_path, snap)
+    self._pub.publish(String(data=json.dumps(snap)))
+    self._dirty = False
+    return snap
+
+
+def main(args=None) -> int:
+  lower_process_priority()
+  rclpy.init(args=args)
+  node = MetricsLoggerNode()
+  try:
+    rclpy.spin(node)
+  except KeyboardInterrupt:
+    pass
+  finally:
+    node.destroy_node()
+    if rclpy.ok():
+      rclpy.shutdown()
+  return 0
+
+
+if __name__ == "__main__":
+  if os.environ.get("M3PRO_SKIP_MAIN") != "1":
+    raise SystemExit(main())
