@@ -95,6 +95,7 @@ install(TARGETS arm_feedback_node block_grasp_node DESTINATION lib/${PROJECT_NAM
 install(PROGRAMS
   scripts/m3pro_ctl.py
   scripts/m3pro_power_monitor.py
+  scripts/m3pro_metrics_logger.py
   scripts/m3pro_detector_adapters.py
   scripts/m3pro_detector_2d_node.py
   scripts/m3pro_yoloworld_node.py
@@ -148,6 +149,10 @@ if(BUILD_TESTING)
   add_test(
     NAME test_yoloworld_and_launch
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_yoloworld_and_launch.py"
+  )
+  add_test(
+    NAME test_metrics_logger
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_metrics_logger.py"
   )
 endif()
 
