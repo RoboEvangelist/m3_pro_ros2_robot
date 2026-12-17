@@ -66,7 +66,9 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   rclcpp::NodeOptions opts(base_opts);
   opts.arguments({"--ros-args", "--params-file", cfg_path("ros_params.yaml")});
   rclcpp::NodeOptions mock_opts(base_opts);
-  mock_opts.arguments({"--ros-args", "-r", "__node:=mock_grasp_node"});
+  mock_opts.append_parameter_override("arm6_topic", "/mock/arm6_joints")
+      .append_parameter_override("cmd_vel_topic", "/mock/cmd_vel")
+      .arguments({"--ros-args", "-r", "__node:=mock_grasp_node"});
 
   const auto fb_node = std::make_shared<m3pro::ros::ArmFeedbackNode>(opts);
   const auto grasp_node = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
@@ -112,16 +114,10 @@ TEST_F(RosNodesTest, ArmFeedbackAndBlockGraspEndToEnd) {
   exec.add_node(mock_grasp_node);
   exec.add_node(tester);
 
-  sensor_msgs::msg::CameraInfo cinfo;
-  cinfo.width = 640;
-  cinfo.height = 480;
+  sensor_msgs::msg::CameraInfo cinfo; cinfo.width = 640; cinfo.height = 480;
   cinfo.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
-  sensor_msgs::msg::CameraInfo dinfo = cinfo;
-  dinfo.height = 400;
-  dinfo.k[4] = 400.75;
-  dinfo.k[5] = 200.6;
-  pub_cinfo->publish(cinfo);
-  pub_dinfo->publish(dinfo);
+  sensor_msgs::msg::CameraInfo dinfo = cinfo; dinfo.height = 400; dinfo.k[4] = 400.75; dinfo.k[5] = 200.6;
+  pub_cinfo->publish(cinfo); pub_dinfo->publish(dinfo);
 
   // 180 mm depth at v=360 projects to r=0.2425 m, pre_z=0.2279 m inside reach <= 0.252 m.
   sensor_msgs::msg::Image dimg;

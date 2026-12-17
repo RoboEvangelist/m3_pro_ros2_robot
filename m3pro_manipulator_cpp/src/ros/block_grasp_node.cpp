@@ -3,6 +3,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -46,6 +47,10 @@ BlockGraspNode::BlockGraspNode(
   const std::string def_color = decl_str("default_target_color", "any");
   const auto control_tick_ms = std::max<int64_t>(
       kMinControlTickMs, declare_parameter<int64_t>("control_tick_ms", kDefaultControlTickMs));
+  constexpr int64_t kDefaultWatchdogMs = 250; constexpr int64_t kMinWatchdogMs = 50;
+  const auto watchdog_ms = std::max<int64_t>(
+      kMinWatchdogMs, declare_parameter<int64_t>("cmd_vel_watchdog_ms", kDefaultWatchdogMs));
+  enforce_single_owner_ = declare_parameter<bool>("enforce_single_owner", true);
   const auto diag_period_ms = std::max<int64_t>(
       kMinDiagPeriodMs, declare_parameter<int64_t>("diagnostics_period_ms", kDefaultDiagPeriodMs));
   const auto meas_stale_ms = std::max<int64_t>(
@@ -105,18 +110,20 @@ BlockGraspNode::BlockGraspNode(
   supervisor_ = std::make_unique<m3pro::core::GraspSupervisor>();
 
   block_pose_msg_.header.frame_id = "base_link";
-  const std::string arm6_topic = decl_str("arm6_topic", "/arm6_joints");
+  arm6_topic_ = decl_str("arm6_topic", "/arm6_joints");
   const std::string arm1_topic = decl_str("arm1_topic", "/arm_joint");
-  arm6_pub_ = create_publisher<arm_msgs::msg::ArmJoints>(arm6_topic, qos_depth);
-  cmd_vel_pub_ =
-      create_publisher<geometry_msgs::msg::Twist>(decl_str("cmd_vel_topic", "/cmd_vel"), qos_depth);
+  cmd_vel_topic_ = decl_str("cmd_vel_topic", "/cmd_vel");
+  arm6_pub_ = create_publisher<arm_msgs::msg::ArmJoints>(arm6_topic_, qos_depth);
+  cmd_vel_pub_ = create_publisher<geometry_msgs::msg::Twist>(cmd_vel_topic_, qos_depth);
   block_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/block_pose", qos_depth);
   block_dist_pub_ = create_publisher<std_msgs::msg::Float64>("/m3pro/block_distance_m", qos_depth);
   status_pub_ = create_publisher<std_msgs::msg::String>("/m3pro/grasp_status", qos_depth);
   diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", diag_qos_depth);
 
+  const CommandSinkConfig sink_cfg{
+      static_cast<uint64_t>(watchdog_ms) * m3pro::core::kMsToNs, enforce_single_owner_};
   cmd_sink_ = std::make_shared<RosCommandSink>(
-      arm6_pub_, cmd_vel_pub_, kin_, guard_, estimator_, metrics_, get_logger());
+      arm6_pub_, cmd_vel_pub_, kin_, guard_, estimator_, metrics_, get_logger(), sink_cfg);
   const auto sup_cfg =
       m3pro::core::GraspSupervisorConfig::from_supervisor_params(cal_res.value.supervisor, dry_run);
   supervisor_->init(kin_, ik_solver_, guard_, cmd_sink_, cmd_sink_, tracer_, metrics_, sup_cfg);
@@ -147,9 +154,11 @@ BlockGraspNode::BlockGraspNode(
         [this](const sensor_msgs::msg::PointCloud2::SharedPtr msg) { on_pointcloud(msg, false); });
   }
   arm6_sub_ = create_subscription<arm_msgs::msg::ArmJoints>(
-      arm6_topic, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
+      arm6_topic_, qos_depth, [this](const arm_msgs::msg::ArmJoints::SharedPtr msg) { on_arm6(*msg); });
   arm1_sub_ = create_subscription<arm_msgs::msg::ArmJoint>(
       arm1_topic, qos_depth, [this](const arm_msgs::msg::ArmJoint::SharedPtr msg) { on_arm1(*msg); });
+  cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+      cmd_vel_topic_, qos_depth, [this](const geometry_msgs::msg::Twist::SharedPtr msg) { on_cmd_vel(*msg); });
   prompt_sub_ = create_subscription<std_msgs::msg::String>(
       decl_str("prompt_topic", "/grasp_prompt"), qos_depth,
       [this](const std_msgs::msg::String::SharedPtr msg) { on_prompt(*msg); });
@@ -208,15 +217,38 @@ void BlockGraspNode::on_depth_info(const sensor_msgs::msg::CameraInfo& msg) {
                  msg.k[kCamInfoCyIdx], static_cast<int>(msg.width), static_cast<int>(msg.height)};
 }
 
+void BlockGraspNode::handle_command_conflict(const uint64_t t_now) {
+  metrics_->command_conflicts.fetch_add(1, std::memory_order_relaxed);
+  supervisor_->abort(t_now, m3pro::core::StatusCode::kCommandConflict);
+  cmd_sink_->set_estop_latched(true);
+}
+
 void BlockGraspNode::on_arm6(const arm_msgs::msg::ArmJoints& msg) {
   const m3pro::core::ServoWireCommand wire{
       {msg.joint1, msg.joint2, msg.joint3, msg.joint4, msg.joint5, msg.joint6}, msg.time};
-  estimator_->on_arm6_wire_command(wire, steady_now_ns());
+  if (cmd_sink_->matches_last_sent_arm6(wire)) return;
+  const uint64_t t_now = steady_now_ns();
+  const bool conflict = enforce_single_owner_ && supervisor_->owns_actuation();
+  estimator_->on_arm6_wire_command(wire, t_now);
+  if (conflict) handle_command_conflict(t_now);
 }
 
 void BlockGraspNode::on_arm1(const arm_msgs::msg::ArmJoint& msg) {
   const m3pro::core::SingleServoWireCommand cmd{msg.id, msg.joint, msg.time};
-  estimator_->on_single_servo_wire_command(cmd, steady_now_ns());
+  const uint64_t t_now = steady_now_ns();
+  const bool conflict = enforce_single_owner_ && supervisor_->owns_actuation();
+  estimator_->on_single_servo_wire_command(cmd, t_now);
+  if (conflict) handle_command_conflict(t_now);
+}
+
+void BlockGraspNode::on_cmd_vel(const geometry_msgs::msg::Twist& msg) {
+  constexpr double kVelEps = 1e-5;
+  const m3pro::core::Twist2D tw{msg.linear.x, msg.linear.y, msg.angular.z};
+  const bool nonzero = (std::fabs(tw.vx) > kVelEps || std::fabs(tw.vy) > kVelEps || std::fabs(tw.wz) > kVelEps);
+  if (nonzero && !cmd_sink_->matches_last_sent_twist(tw) &&
+      enforce_single_owner_ && supervisor_->owns_actuation()) {
+    handle_command_conflict(steady_now_ns());
+  }
 }
 
 void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
@@ -227,8 +259,10 @@ void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
       m3pro::core::contains_ascii_icase(msg.data, "stop") ||
       m3pro::core::contains_ascii_icase(msg.data, "cancel")) {
     supervisor_->abort(t_now);
+    cmd_sink_->set_estop_latched(true);
     return;
   }
+  cmd_sink_->set_estop_latched(false);
   if (m3pro::core::contains_ascii_icase(msg.data, "put down") ||
       m3pro::core::contains_ascii_icase(msg.data, "place")) {
     supervisor_->start_place_only(t_now);

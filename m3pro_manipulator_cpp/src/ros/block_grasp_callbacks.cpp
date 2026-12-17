@@ -278,6 +278,7 @@ void BlockGraspNode::on_control_tick() {
           ? &latest_meas_
           : nullptr;
   supervisor_->tick(t_now, arm_snap_, meas_ptr, jaws_occupied);
+  (void)cmd_sink_->step_watchdog(t_now);
 
   if (supervisor_->state() != last_pub_state_ || supervisor_->last_error() != last_pub_err_) {
     const auto st_name = m3pro::core::grasp_state_name(supervisor_->state());

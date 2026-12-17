@@ -167,6 +167,8 @@ struct PipelineMetrics {
   std::atomic<uint64_t> grasp_failures{0};
   std::atomic<uint64_t> safety_rejections{0};
   std::atomic<uint64_t> compliant_load_stops{0};
+  std::atomic<uint64_t> command_conflicts{0};
+  std::atomic<uint64_t> watchdog_stops{0};
   std::atomic<uint64_t> last_frame_latency_ns{0};
   std::atomic<uint64_t> max_frame_latency_ns{0};
 
@@ -189,6 +191,8 @@ struct PipelineMetrics {
     grasp_failures.store(0, std::memory_order_relaxed);
     safety_rejections.store(0, std::memory_order_relaxed);
     compliant_load_stops.store(0, std::memory_order_relaxed);
+    command_conflicts.store(0, std::memory_order_relaxed);
+    watchdog_stops.store(0, std::memory_order_relaxed);
     last_frame_latency_ns.store(0, std::memory_order_relaxed);
     max_frame_latency_ns.store(0, std::memory_order_relaxed);
   }

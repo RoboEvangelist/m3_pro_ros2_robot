@@ -103,7 +103,8 @@ constexpr std::string_view grasp_outcome_name(
   if (st == GraspSupervisorState::kSucceeded) return "PICKED";
   if (st == GraspSupervisorState::kAbandoned) return "SKIPPED";
   if (st == GraspSupervisorState::kFailed) return "FAULT_HOLD";
-  if (st == GraspSupervisorState::kIdle && err == StatusCode::kAborted) return "ESTOP";
+  if (st == GraspSupervisorState::kIdle &&
+      (err == StatusCode::kAborted || err == StatusCode::kCommandConflict)) return "ESTOP";
   return (st == GraspSupervisorState::kIdle) ? "IDLE" : "ACTIVE";
 }
 
@@ -157,7 +158,7 @@ class GraspSupervisor {
 
   void start_grasp(const ColorId target_color, const uint64_t now_ns) noexcept;
   bool start_place_only(const uint64_t now_ns) noexcept;
-  void abort(const uint64_t now_ns) noexcept;
+  void abort(uint64_t now_ns, StatusCode reason = StatusCode::kAborted) noexcept;
   void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
   void on_rail_power_sample(
       const double rail_v, const double soc_a, const uint64_t now_ns) noexcept;
@@ -182,6 +183,12 @@ class GraspSupervisor {
   std::size_t active_angle_index() const noexcept { return active_angle_idx_; }
   bool dry_run() const noexcept { return cfg_.dry_run; }
   void set_dry_run(const bool dry_run) noexcept { cfg_.dry_run = dry_run; }
+  bool owns_actuation() const noexcept {
+    return !cfg_.dry_run &&
+           ((state_ != GraspSupervisorState::kIdle && state_ != GraspSupervisorState::kAbandoned &&
+             state_ != GraspSupervisorState::kSucceeded && state_ != GraspSupervisorState::kFailed) ||
+            holding_elevated_);
+  }
 
  private:
   void emit_trace(

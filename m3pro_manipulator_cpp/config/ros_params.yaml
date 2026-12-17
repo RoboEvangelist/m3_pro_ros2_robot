@@ -18,6 +18,8 @@ m3pro_block_grasp_node:
     pointcloud_backend: ""
     default_target_color: "any"
     control_tick_ms: 50
+    cmd_vel_watchdog_ms: 250
+    enforce_single_owner: true
     diagnostics_period_ms: 1000
     measurement_stale_ms: 500
     qos_depth: 10

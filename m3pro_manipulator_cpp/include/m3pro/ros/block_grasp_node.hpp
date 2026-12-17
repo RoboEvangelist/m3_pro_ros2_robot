@@ -46,6 +46,7 @@ class BlockGraspNode final : public rclcpp::Node {
   const m3pro::core::IPointCloudDetector3D& pointcloud_detector() const noexcept {
     return *pc_detector_;
   }
+  RosCommandSink& command_sink() noexcept { return *cmd_sink_; }
   void trigger_control_tick_now() {
     on_control_tick();
     publish_diagnostics();
@@ -56,6 +57,8 @@ class BlockGraspNode final : public rclcpp::Node {
   void on_depth_info(const sensor_msgs::msg::CameraInfo& msg);
   void on_arm6(const arm_msgs::msg::ArmJoints& msg);
   void on_arm1(const arm_msgs::msg::ArmJoint& msg);
+  void on_cmd_vel(const geometry_msgs::msg::Twist& msg);
+  void handle_command_conflict(uint64_t now_ns);
   void on_prompt(const std_msgs::msg::String& msg);
   void on_corner_xy(const std_msgs::msg::Int16MultiArray& msg);
   bool build_depth_view(m3pro::core::DepthImageView& view) const noexcept;
@@ -94,9 +97,12 @@ class BlockGraspNode final : public rclcpp::Node {
   m3pro::core::ColorId active_color_{m3pro::core::ColorId::kAny};
   m3pro::core::GraspSupervisorState last_pub_state_{m3pro::core::GraspSupervisorState::kIdle};
   m3pro::core::StatusCode last_pub_err_{m3pro::core::StatusCode::kOk};
+  bool enforce_single_owner_{true};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};
   bool last_det_from_pc_{false};
+  std::string arm6_topic_{};
+  std::string cmd_vel_topic_{};
   double latest_soc_a_{0.0};
   uint64_t measurement_stale_ns_{0};
   uint64_t last_primary_pc_ns_{0};
@@ -125,6 +131,7 @@ class BlockGraspNode final : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pc_fallback_sub_{};
   rclcpp::Subscription<arm_msgs::msg::ArmJoints>::SharedPtr arm6_sub_{};
   rclcpp::Subscription<arm_msgs::msg::ArmJoint>::SharedPtr arm1_sub_{};
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_{};
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr prompt_sub_{};
   rclcpp::Subscription<std_msgs::msg::Int16MultiArray>::SharedPtr corner_sub_{};
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr grip_load_sub_{};

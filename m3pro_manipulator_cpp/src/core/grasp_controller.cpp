@@ -114,12 +114,12 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
   enter_state(GraspSupervisorState::kAcquireTarget, now_ns);
 }
 
-void GraspSupervisor::abort(const uint64_t now_ns) noexcept {
+void GraspSupervisor::abort(const uint64_t now_ns, const StatusCode reason) noexcept {
   stop_base();
   restore_init_if_observing();
   place_only_ = false;
-  last_error_ = StatusCode::kAborted;
-  emit_trace(now_ns, StageId::kAbort, StatusCode::kAborted);
+  last_error_ = reason;
+  emit_trace(now_ns, StageId::kAbort, reason);
   enter_state(GraspSupervisorState::kIdle, now_ns);
 }
 
