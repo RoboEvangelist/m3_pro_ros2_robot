@@ -116,4 +116,50 @@ bool DepthPoseEstimator3D::verify_object_in_jaws(
   return valid_ratio_out >= calib.gripper.verify_min_valid_ratio;
 }
 
+bool DepthPoseEstimator3D::verify_object_in_jaws_pointcloud(
+    const PointCloud2View& cloud,
+    const ArmConfigurationSnapshot& arm_snapshot,
+    uint32_t& occupied_points_out) const noexcept {
+  // At lift_kin_deg, TCP sits at p_cam.z() ~ 0.10 m near DaBai DCW2 near-limit/bottom FOV edge
+  // (v_c ~ 473 px); keep verify_enabled=false until live lift density is measured (ASSUMPTION / TO VERIFY).
+  constexpr double kMinCamForwardZ = 0.03;
+  occupied_points_out = 0;
+  if (kin_ == nullptr || !kin_->initialized() || !cloud.valid()) {
+    return false;
+  }
+  const CalibrationConfig& calib = kin_->calibration();
+  const Eigen::Vector3d p_tcp_raw = arm_snapshot.ee_pose_base.pos - calib.cartesian_offset_base;
+  const Eigen::Vector3d p_cam =
+      arm_snapshot.cam_optical_pose_base.inverse().transform_point(p_tcp_raw);
+  if (p_cam.z() <= kMinCamForwardZ) {
+    return false;
+  }
+  const double r_sq = calib.gripper.verify_jaw_radius_m * calib.gripper.verify_jaw_radius_m;
+  const double min_z_base = calib.floor_z_m + calib.pointcloud.min_object_height_m;
+  for (uint32_t r = 0; r < cloud.height; ++r) {
+    const uint8_t* const row = cloud.data + static_cast<std::size_t>(r) * cloud.row_step;
+    for (uint32_t c = 0; c < cloud.width; ++c) {
+      const uint8_t* const pt = row + static_cast<std::size_t>(c) * cloud.point_step;
+      const double x = static_cast<double>(cloud.read_coord(pt, cloud.x_offset));
+      const double y = static_cast<double>(cloud.read_coord(pt, cloud.y_offset));
+      const double z = static_cast<double>(cloud.read_coord(pt, cloud.z_offset));
+      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+          z < calib.gripper.verify_min_depth_m || z > calib.gripper.verify_max_depth_m) {
+        continue;
+      }
+      const double dx = x - p_cam.x();
+      const double dy = y - p_cam.y();
+      if ((dx * dx + dy * dy) > r_sq) {
+        continue;
+      }
+      const Eigen::Vector3d p_base =
+          kin_->camera_optical_to_base(Eigen::Vector3d(x, y, z), arm_snapshot.cam_optical_pose_base);
+      if (p_base.z() > min_z_base) {
+        ++occupied_points_out;
+      }
+    }
+  }
+  return occupied_points_out >= calib.gripper.verify_min_points;
+}
+
 }  // namespace m3pro::core

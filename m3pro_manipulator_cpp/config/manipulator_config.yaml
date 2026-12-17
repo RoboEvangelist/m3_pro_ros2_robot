@@ -57,6 +57,8 @@ gripper:
   verify_min_depth_m: 0.07
   verify_max_depth_m: 0.20
   verify_min_valid_ratio: 0.15
+  verify_jaw_radius_m: 0.038
+  verify_min_points: 6
 
 workspace:
   # Verified self-collision-free and floor-safe 3D grasp annulus in base_link:
@@ -132,6 +134,9 @@ supervisor:
   auto_place_after_lift: false
   place_hold_ms: 800
   place_target_base_m: [0.210, -0.075, 0.028]
+  max_elevated_hold_ms: 15000
+  abandoned_cooldown_ms: 15000
+  abandoned_cooldown_radius_m: 0.060
 
 pointcloud:
   # Zero-allocation 3D pointcloud detector backend ('grid_euclidean' or 'euclidean_3d').

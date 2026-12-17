@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -185,7 +186,31 @@ TEST(Perception3DTest, Float32DepthExternalBboxAndJawOccupancy) {
   const int vc = static_cast<int>(std::lround(intr.fy * (p_cam.y() / p_cam.z()) + intr.cy));
   for (int dy = -12; dy <= 12; ++dy)
     for (int dx = -12; dx <= 12; ++dx)
-      jaw_depth[static_cast<std::size_t>(vc + dy) * 640 + (uc + dx)] = 115;
+      if (vc + dy >= 0 && vc + dy < 480 && uc + dx >= 0 && uc + dx < 640)
+        jaw_depth[static_cast<std::size_t>(vc + dy) * 640 + (uc + dx)] = 115;
   EXPECT_TRUE(estimator.verify_object_in_jaws(jaw_view, intr, intr, snap, ratio));
   EXPECT_GT(ratio, 0.9);
+
+  std::vector<uint8_t> jaw_pc;
+  const auto push_pc = [&](const Eigen::Vector3d& c) {
+    const float xyz[3]{static_cast<float>(c.x()), static_cast<float>(c.y()), static_cast<float>(c.z())};
+    const std::size_t off = jaw_pc.size();
+    jaw_pc.resize(off + 16U, 0U);
+    std::memcpy(jaw_pc.data() + off, xyz, 12U);
+  };
+  const Eigen::Vector3d floor_cam = snap.cam_optical_pose_base.inverse().transform_point(
+      Eigen::Vector3d(0.30, 0.0, 0.0) - kin->calibration().cartesian_offset_base);
+  for (int i = 0; i < 12; ++i) push_pc(floor_cam + Eigen::Vector3d(0.004 * (i - 6), 0.0, 0.0));
+  uint32_t pc_pts = 99;
+  const auto mk_view = [&](const std::vector<uint8_t>& b) {
+    const uint32_t w = static_cast<uint32_t>(b.size() / 16U);
+    return PointCloud2View{b.data(), w, 1U, 16U, w * 16U, 0, 4, 8, -1, false, false};
+  };
+  EXPECT_FALSE(estimator.verify_object_in_jaws_pointcloud(mk_view(jaw_pc), snap, pc_pts));
+  EXPECT_EQ(pc_pts, 0u);
+  jaw_pc.clear();
+  for (int i = 0; i < 12; ++i)
+    push_pc(Eigen::Vector3d(p_cam.x() + 0.004 * ((i % 4) - 1), p_cam.y() + 0.004 * ((i / 4) - 1), 0.115));
+  EXPECT_TRUE(estimator.verify_object_in_jaws_pointcloud(mk_view(jaw_pc), snap, pc_pts));
+  EXPECT_EQ(pc_pts, 12u);
 }

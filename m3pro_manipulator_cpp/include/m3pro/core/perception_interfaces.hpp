@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -37,6 +38,17 @@ struct PointCloud2View {
     constexpr uint32_t kMinXyzBytes = 12U;
     return data != nullptr && width > 0 && height > 0 && point_step >= kMinXyzBytes &&
            row_step >= width * point_step && x_offset >= 0 && y_offset >= 0 && z_offset >= 0;
+  }
+
+  float read_coord(const uint8_t* const pt, const int32_t offset) const noexcept {
+    uint32_t raw = 0;
+    std::memcpy(&raw, pt + offset, sizeof(raw));
+    if (is_bigendian) {
+      raw = __builtin_bswap32(raw);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &raw, sizeof(out));
+    return out;
   }
 };
 
@@ -103,6 +115,15 @@ class IDepthPoseEstimator3D {
       const CameraIntrinsics& depth_intr,
       const ArmConfigurationSnapshot& arm_snapshot,
       double& valid_ratio_out) const noexcept = 0;
+  virtual bool verify_object_in_jaws_pointcloud(
+      const PointCloud2View& cloud,
+      const ArmConfigurationSnapshot& arm_snapshot,
+      uint32_t& occupied_points_out) const noexcept {
+    (void)cloud;
+    (void)arm_snapshot;
+    occupied_points_out = 0;
+    return false;
+  }
 };
 
 // Factory instantiating validated 2D/3D perception backends from YAML/ROS backend names.

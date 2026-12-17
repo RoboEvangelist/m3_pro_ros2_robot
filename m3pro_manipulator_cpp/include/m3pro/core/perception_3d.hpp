@@ -67,6 +67,11 @@ class DepthPoseEstimator3D final : public IDepthPoseEstimator3D {
       const ArmConfigurationSnapshot& arm_snapshot,
       double& valid_ratio_out) const noexcept override;
 
+  bool verify_object_in_jaws_pointcloud(
+      const PointCloud2View& cloud,
+      const ArmConfigurationSnapshot& arm_snapshot,
+      uint32_t& occupied_points_out) const noexcept override;
+
  private:
   struct PixelDepthSample {
     double u_c{0.0};

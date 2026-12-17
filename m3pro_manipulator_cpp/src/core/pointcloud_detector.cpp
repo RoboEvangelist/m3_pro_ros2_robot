@@ -11,17 +11,6 @@ namespace m3pro::core {
 
 namespace {
 
-float read_f32(const uint8_t* const ptr, const bool big_endian) noexcept {
-  uint32_t raw = 0;
-  std::memcpy(&raw, ptr, sizeof(raw));
-  if (big_endian) {
-    raw = __builtin_bswap32(raw);
-  }
-  float out = 0.0f;
-  std::memcpy(&out, &raw, sizeof(out));
-  return out;
-}
-
 uint8_t encode_color_mask(
     const uint8_t b, const uint8_t g, const uint8_t r, const ColorBandTable& bands) noexcept {
   uint8_t hv = 0, sv = 0, vv = 0;
@@ -118,9 +107,9 @@ bool PointCloudClusterDetector3D::prepare_foreground(
     const uint8_t* const row_ptr = cloud.data + static_cast<std::size_t>(r) * cloud.row_step;
     for (uint32_t c = 0; c < cloud.width; c += col_stride) {
       const uint8_t* const pt = row_ptr + static_cast<std::size_t>(c) * cloud.point_step;
-      const double x = static_cast<double>(read_f32(pt + cloud.x_offset, cloud.is_bigendian));
-      const double y = static_cast<double>(read_f32(pt + cloud.y_offset, cloud.is_bigendian));
-      const double z = static_cast<double>(read_f32(pt + cloud.z_offset, cloud.is_bigendian));
+      const double x = static_cast<double>(cloud.read_coord(pt, cloud.x_offset));
+      const double y = static_cast<double>(cloud.read_coord(pt, cloud.y_offset));
+      const double z = static_cast<double>(cloud.read_coord(pt, cloud.z_offset));
       if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
           z < calib.min_depth_m || z > calib.max_depth_m) {
         continue;

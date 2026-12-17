@@ -131,7 +131,9 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
         {"urdf_rlink1_close_rad", &cfg.gripper.urdf_rlink1_close_rad},
         {"verify_min_depth_m", &cfg.gripper.verify_min_depth_m},
         {"verify_max_depth_m", &cfg.gripper.verify_max_depth_m},
-        {"verify_min_valid_ratio", &cfg.gripper.verify_min_valid_ratio}});
+        {"verify_min_valid_ratio", &cfg.gripper.verify_min_valid_ratio},
+        {"verify_jaw_radius_m", &cfg.gripper.verify_jaw_radius_m}});
+    read_opt(grp, "verify_min_points", cfg.gripper.verify_min_points);
   }
   if (const YAML::Node ws = root["workspace"]) {
     read_doubles(ws, {
@@ -179,6 +181,9 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
     read_opt(sup, "min_arm_motion_observe_ms", cfg.supervisor.min_arm_motion_observe_ms);
     read_opt(sup, "auto_place_after_lift", cfg.supervisor.auto_place_after_lift);
     read_opt(sup, "place_hold_ms", cfg.supervisor.place_hold_ms);
+    read_opt(sup, "max_elevated_hold_ms", cfg.supervisor.max_elevated_hold_ms);
+    read_opt(sup, "abandoned_cooldown_ms", cfg.supervisor.abandoned_cooldown_ms);
+    read_opt(sup, "abandoned_cooldown_radius_m", cfg.supervisor.abandoned_cooldown_radius_m);
     if (sup["place_target_base_m"] &&
         !parse_double_seq(
             sup["place_target_base_m"], cfg.supervisor.place_target_base_m.data(),

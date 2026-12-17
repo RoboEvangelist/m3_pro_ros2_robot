@@ -110,6 +110,8 @@ struct GripperCalibrationParams {
   double verify_min_depth_m{0.07};
   double verify_max_depth_m{0.20};
   double verify_min_valid_ratio{0.15};
+  double verify_jaw_radius_m{0.038};
+  uint32_t verify_min_points{6};
 };
 
 struct WorkspaceParams {
@@ -190,6 +192,9 @@ struct SupervisorParams {
   bool auto_place_after_lift{false};
   int64_t place_hold_ms{800};
   Eigen::Vector3d place_target_base_m{0.210, -0.075, 0.028};
+  int64_t max_elevated_hold_ms{15000};
+  int64_t abandoned_cooldown_ms{15000};
+  double abandoned_cooldown_radius_m{0.060};
 };
 
 // Floor-plane removal and 3D Euclidean cluster segmentation parameters in base_link.
