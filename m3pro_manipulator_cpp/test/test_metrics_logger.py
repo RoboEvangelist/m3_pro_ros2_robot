@@ -101,6 +101,23 @@ class TestMissionMetricsEngine(unittest.TestCase):
     self.assertEqual(ss["bottleneck_stage"], "base_approach")
     self.assertAlmostEqual(ss["pick_cycle_mean_s"], 2.0, places=3)
 
+  def test_quality_repeatability_and_safety_collectors(self) -> None:
+    qty = MC.QualityAndRepeatabilityCollector(expected_objects=2)
+    saf = MC.SafetyVicinityCollector()
+    for msg, ts in (
+        ({"trace_id": 1, "state": "ACQUIRE_TARGET", "outcome": "ACTIVE", "plan_seq": 1, "plan_us": 100.0, "conf": 0.9, "spread_mm": 1.0, "target_xyz": [0.5, 0.1, 0.03]}, 1.0),
+        ({"trace_id": 1, "state": "SUCCEEDED", "outcome": "PICKED", "error": "OK", "grip_stop": "CURRENT", "plan_seq": 1}, 3.0),
+        ({"trace_id": 2, "state": "ACQUIRE_TARGET", "outcome": "ACTIVE", "plan_seq": 2, "plan_us": 300.0, "conf": 0.85, "spread_mm": 3.0, "target_xyz": [0.5, -0.15, 0.02]}, 4.0),
+        ({"trace_id": 2, "state": "ABANDONED", "outcome": "SKIPPED", "error": "INVALID_DEPTH", "plan_seq": 2, "vetoes": 2}, 4.5),
+    ):
+      qty.on_status(msg, ts); saf.on_status(msg, ts)
+    saf.on_peripheral_intrusion({"intrusion": True})
+    qs, sfs = qty.snapshot(), saf.snapshot()
+    self.assertEqual(qs["distinct_targets_seen"], 2); self.assertAlmostEqual(qs["detection_recall"], 1.0)
+    self.assertAlmostEqual(qs["grasping_recall"], 0.5); self.assertAlmostEqual(qs["grasping_correctness"], 1.0)
+    self.assertAlmostEqual(qs["pose_spread_mm_max"], 3.0); self.assertGreater(qs["plan_us_std"], 50.0)
+    self.assertEqual(sfs["safety_vetoes_total"], 2); self.assertEqual(sfs["peripheral_lidar_intrusions"], 1)
+
 
 if __name__ == "__main__":
   unittest.main()
