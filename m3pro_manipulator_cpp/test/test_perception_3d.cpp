@@ -8,8 +8,10 @@
 #include <vector>
 
 #include "m3pro/core/arm_state_estimator.hpp"
+#include "m3pro/core/collision_guard.hpp"
 #include "m3pro/core/config_loader.hpp"
 #include "m3pro/core/hsv_detector.hpp"
+#include "m3pro/core/ik_solver.hpp"
 #include "m3pro/core/kinematics.hpp"
 #include "m3pro/core/observability.hpp"
 #include "m3pro/core/perception_3d.hpp"
@@ -213,4 +215,40 @@ TEST(Perception3DTest, Float32DepthExternalBboxAndJawOccupancy) {
     push_pc(Eigen::Vector3d(p_cam.x() + 0.004 * ((i % 4) - 1), p_cam.y() + 0.004 * ((i / 4) - 1), 0.115));
   EXPECT_TRUE(estimator.verify_object_in_jaws_pointcloud(mk_view(jaw_pc), snap, pc_pts));
   EXPECT_EQ(pc_pts, 12u);
+}
+
+TEST(Perception3DTest, ElongatedHorizontalToyAnchorsFloorSagAndRollsWristAcrossNarrowWaist) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  const auto guard = std::make_shared<CollisionGuard>();
+  GraspIkSolver ik;
+  ik.init(kin, guard);
+
+  std::vector<Eigen::Vector3d> pts;
+  for (int iy = -10; iy <= 10; ++iy) {
+    for (int ix = -2; ix <= 2; ++ix) {
+      pts.emplace_back(0.224 + 0.0085 * ix, 0.00775 * iy, -0.024 + 0.034 * ((ix + 2) / 4.0));
+    }
+  }
+  FixedVec<double, 2048> z_scratch;
+  BlockMeasurement3D meas{};
+  ASSERT_TRUE(DepthPoseEstimator3D::summarize_cluster_3d(*kin, pts, z_scratch, meas, -0.024));
+  EXPECT_GT(meas.length_m, 0.13);
+  EXPECT_LT(meas.width_m, 0.045);
+  EXPECT_GT(std::fabs(meas.yaw_base_rad), 1.3);
+  EXPECT_GE(meas.centroid_base.z(), 0.016);
+
+  GraspIkSolution pre{}, gr{};
+  double w_eff = 0.0, close_deg = 0.0;
+  std::size_t aidx = 99;
+  StatusCode st = StatusCode::kOk;
+  ASSERT_TRUE(ik.plan_safe_grasp_for_shape(
+      cal.value.arm.init_kin_deg, meas.centroid_base, meas.yaw_base_rad, meas.length_m,
+      meas.width_m, cal.value.gripper.open_deg, 0U, pre, gr, w_eff, close_deg, aidx, st));
+  EXPECT_EQ(aidx, 0u);
+  EXPECT_LE(w_eff, 0.045);
+  EXPECT_TRUE(gr.kin_deg[4] <= 20.0 || gr.kin_deg[4] >= 160.0);
 }

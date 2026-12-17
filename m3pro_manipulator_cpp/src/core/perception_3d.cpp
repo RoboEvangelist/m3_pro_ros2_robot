@@ -6,6 +6,31 @@
 
 namespace m3pro::core {
 
+namespace {
+
+double anchor_floor_grasp_z(
+    const CalibrationConfig& calib, const double raw_mean_z, const double min_z,
+    const double top_z, const double z_floor_m, const bool use_radial_left_right) noexcept {
+  constexpr double kFloorAnchorMaxMinZFrac = 0.5;
+  const double floor_ref = std::isfinite(z_floor_m) ? z_floor_m : calib.floor_z_m;
+  const double height_above_floor = top_z - floor_ref;
+  const double min_safe_grasp_z = std::max(
+      calib.floor_z_m + calib.floor_margin_m,
+      calib.workspace.min_grasp_z_m - std::min(0.0, calib.workspace.grasp_z_offset_m));
+  if (min_z <= floor_ref + kFloorAnchorMaxMinZFrac * calib.pointcloud.max_object_height_m &&
+      height_above_floor > calib.floor_margin_m &&
+      height_above_floor <= calib.pointcloud.max_object_height_m &&
+      (use_radial_left_right || floor_ref < calib.floor_z_m - calib.floor_margin_m ||
+       raw_mean_z < min_safe_grasp_z)) {
+    const double z_mid = calib.floor_z_m + 0.5 * height_above_floor;
+    return std::clamp(
+        z_mid, min_safe_grasp_z, std::max(min_safe_grasp_z, calib.floor_z_m + height_above_floor));
+  }
+  return raw_mean_z;
+}
+
+}  // namespace
+
 void DepthPoseEstimator3D::init(
     std::shared_ptr<const M3ProKinematics> kinematics,
     std::shared_ptr<ITracer> tracer,
@@ -171,7 +196,6 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
   constexpr std::size_t kTopZNum = 9;
   constexpr std::size_t kTopZDen = 10;
   constexpr std::size_t kBoundTrimDen = 20U;
-  constexpr double kFloorAnchorMaxMinZFrac = 0.5;
   constexpr double kInitProjBound = 1e9;
   constexpr double kMinExtentEpsM = 1e-4;
   if (pts_base.empty() || !kin.initialized()) {
@@ -266,18 +290,9 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
     mean_base.y() += dr_center * sr + dl_center * cr;
     final_yaw_rad = wrap_angle_half_pi(
         std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
-
-    const double floor_ref = std::isfinite(z_floor_m) ? z_floor_m : calib.floor_z_m;
-    const double height_above_floor = top_z - floor_ref;
-    if (min_z <= floor_ref + kFloorAnchorMaxMinZFrac * calib.pointcloud.max_object_height_m &&
-        height_above_floor > calib.floor_margin_m &&
-        height_above_floor <= calib.pointcloud.max_object_height_m) {
-      // Anchor z_mid back to nominal calib.floor_z_m so pitch gravity sag on floor_ref cancels out.
-      const double z_mid = calib.floor_z_m + 0.5 * height_above_floor;
-      mean_base.z() = std::clamp(
-          z_mid, calib.floor_z_m + calib.floor_margin_m, calib.floor_z_m + height_above_floor);
-    }
   }
+  mean_base.z() = anchor_floor_grasp_z(
+      calib, mean_base.z(), min_z, top_z, z_floor_m, use_radial_left_right);
   out.valid = true;
   out.centroid_base = mean_base;
   out.horizontal_range_m = std::hypot(mean_base.x(), mean_base.y());

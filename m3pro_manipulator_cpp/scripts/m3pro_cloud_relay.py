@@ -14,13 +14,15 @@ from std_msgs.msg import Int16MultiArray
 
 DEFAULT_STRIDE = 12
 DEFAULT_MIN_Z_M = 0.08
-DEFAULT_NEAR_Z_M = 0.40
+DEFAULT_NEAR_Z_M = 0.68
 DEFAULT_MAX_Z_M = 0.95
 DEFAULT_MAX_POINTS = 1950
 DEFAULT_MAX_ABS_X_M = 0.45
 DEFAULT_ROI_MARGIN_PX = 24.0
 DEFAULT_MAX_ROI_FRAC = 0.5
 DEFAULT_ROI_STALE_SEC = 0.75
+_NEAR_CAP_NUM = 3
+_NEAR_CAP_DEN = 4
 MIN_POINT_STEP_BYTES = 12
 MIN_CAP_POINTS = 64
 MIN_ROI_CAP_POINTS = 16
@@ -40,65 +42,66 @@ def _cap_rows(arr: np.ndarray, cap: int) -> np.ndarray:
   return arr[np.linspace(0, arr.shape[0] - 1, num=cap, dtype=np.intp)]
 
 
-def decimate_pointcloud_bytes(
-    data: bytes,
-    point_step: int,
-    x_off: int,
-    y_off: int,
-    z_off: int,
-    stride: int = DEFAULT_STRIDE,
-    min_z: float = DEFAULT_MIN_Z_M,
-    max_z: float = DEFAULT_MAX_Z_M,
-    max_points: int = DEFAULT_MAX_POINTS,
-    max_abs_x: float = DEFAULT_MAX_ABS_X_M,
-    roi_xyxy: Optional[tuple[int, int, int, int]] = None,
-    intrinsics: Optional[tuple[float, float, float, float]] = None,
-    roi_margin_px: float = DEFAULT_ROI_MARGIN_PX,
-) -> tuple[bytes, int]:
-  """Keep 1:1 finite points in active 2D ROI plus strided workspace/floor points."""
-  if point_step < MIN_POINT_STEP_BYTES or len(data) < point_step or x_off < 0 or y_off < 0 or z_off < 0:
-    return b"", 0
-  n_pts = len(data) // point_step
-  rows = np.frombuffer(data, dtype=np.uint8, count=n_pts * point_step).reshape((n_pts, point_step))
-  step = max(1, int(stride))
-  cap = max(MIN_CAP_POINTS, int(max_points))
+def _decimate_no_roi(
+    rows: np.ndarray, x_off: int, y_off: int, z_off: int, step: int,
+    min_z: float, near_z_lim: float, max_z: float, max_abs_x: float, cap: int,
+) -> np.ndarray:
+  near_sub = rows[::max(1, step // 3)]
+  nx, ny, nz = _read_f32_col(near_sub, x_off), _read_f32_col(near_sub, y_off), _read_f32_col(near_sub, z_off)
+  near_mask = (np.isfinite(nx) & np.isfinite(ny) & np.isfinite(nz) &
+               (nz >= min_z) & (nz <= near_z_lim) & (np.abs(nx) <= max_abs_x))
+  near_kept = _cap_rows(near_sub[near_mask], (cap * _NEAR_CAP_NUM) // _NEAR_CAP_DEN)
+  sub = rows[::step]
+  x, y, z = _read_f32_col(sub, x_off), _read_f32_col(sub, y_off), _read_f32_col(sub, z_off)
+  far_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
+              (z > near_z_lim) & (z <= max_z) & (np.abs(x) <= max_abs_x))
+  far_kept = _cap_rows(sub[far_mask], max(0, cap - int(near_kept.shape[0])))
+  return np.concatenate((near_kept, far_kept), axis=0)
 
-  has_roi = (roi_xyxy is not None and intrinsics is not None and
-             intrinsics[0] > 0.0 and intrinsics[1] > 0.0)
-  if not has_roi:
-    near_z = min(max_z, DEFAULT_NEAR_Z_M)
-    near_sub = rows[::max(1, step // 3)]
-    nx, ny, nz = _read_f32_col(near_sub, x_off), _read_f32_col(near_sub, y_off), _read_f32_col(near_sub, z_off)
-    near_mask = (np.isfinite(nx) & np.isfinite(ny) & np.isfinite(nz) &
-                 (nz >= min_z) & (nz <= near_z) & (np.abs(nx) <= max_abs_x))
-    near_kept = _cap_rows(near_sub[near_mask], cap // 2)
-    sub = rows[::step]
-    x, y, z = _read_f32_col(sub, x_off), _read_f32_col(sub, y_off), _read_f32_col(sub, z_off)
-    far_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
-                (z > near_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
-    far_kept = _cap_rows(sub[far_mask], max(0, cap - int(near_kept.shape[0])))
-    kept = np.concatenate((near_kept, far_kept), axis=0)
-    return (kept.tobytes(), int(kept.shape[0])) if kept.shape[0] > 0 else (b"", 0)
 
-  x = _read_f32_col(rows, x_off)
-  y = _read_f32_col(rows, y_off)
-  z = _read_f32_col(rows, z_off)
+def _decimate_with_roi(
+    rows: np.ndarray, x_off: int, y_off: int, z_off: int, step: int,
+    min_z: float, max_z: float, max_abs_x: float, cap: int,
+    roi_xyxy: tuple[int, int, int, int], intrinsics: tuple[float, float, float, float],
+    roi_margin_px: float,
+) -> np.ndarray:
+  x, y, z = _read_f32_col(rows, x_off), _read_f32_col(rows, y_off), _read_f32_col(rows, z_off)
   ws_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
              (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
   x1, y1, x2, y2 = roi_xyxy
   fx, fy, cx, cy = intrinsics
   kx_lo, kx_hi = (min(x1, x2) - roi_margin_px - cx) / fx, (max(x1, x2) + roi_margin_px - cx) / fx
   ky_lo, ky_hi = (min(y1, y2) - roi_margin_px - cy) / fy, (max(y1, y2) + roi_margin_px - cy) / fy
-  roi_mask = (ws_mask & (x >= kx_lo * z) & (x <= kx_hi * z) &
-              (y >= ky_lo * z) & (y <= ky_hi * z))
+  roi_mask = ws_mask & (x >= kx_lo * z) & (x <= kx_hi * z) & (y >= ky_lo * z) & (y <= ky_hi * z)
   roi_idx = np.flatnonzero(roi_mask)
   roi_cap = max(MIN_ROI_CAP_POINTS, int(cap * DEFAULT_MAX_ROI_FRAC))
   if roi_idx.size > roi_cap:
-    roi_step = max(1, (roi_idx.size + roi_cap - 1) // roi_cap)
-    roi_idx = roi_idx[::roi_step][:roi_cap]
+    roi_idx = roi_idx[::max(1, (roi_idx.size + roi_cap - 1) // roi_cap)][:roi_cap]
   bg_kept = _cap_rows(rows[::step][ws_mask[::step] & (~roi_mask[::step])], max(0, cap - roi_idx.size))
-  combined = np.concatenate((rows[roi_idx], bg_kept), axis=0)
-  return (combined.tobytes(), int(combined.shape[0])) if combined.shape[0] > 0 else (b"", 0)
+  return np.concatenate((rows[roi_idx], bg_kept), axis=0)
+
+
+def decimate_pointcloud_bytes(
+    data: bytes, point_step: int, x_off: int, y_off: int, z_off: int,
+    stride: int = DEFAULT_STRIDE, min_z: float = DEFAULT_MIN_Z_M, max_z: float = DEFAULT_MAX_Z_M,
+    max_points: int = DEFAULT_MAX_POINTS, max_abs_x: float = DEFAULT_MAX_ABS_X_M,
+    roi_xyxy: Optional[tuple[int, int, int, int]] = None,
+    intrinsics: Optional[tuple[float, float, float, float]] = None,
+    roi_margin_px: float = DEFAULT_ROI_MARGIN_PX, near_z: float = DEFAULT_NEAR_Z_M,
+) -> tuple[bytes, int]:
+  """Keep 1:1 finite points in active 2D ROI plus strided workspace/floor points."""
+  if point_step < MIN_POINT_STEP_BYTES or len(data) < point_step or x_off < 0 or y_off < 0 or z_off < 0:
+    return b"", 0
+  n_pts = len(data) // point_step
+  rows = np.frombuffer(data, dtype=np.uint8, count=n_pts * point_step).reshape((n_pts, point_step))
+  step, cap = max(1, int(stride)), max(MIN_CAP_POINTS, int(max_points))
+  if roi_xyxy is not None and intrinsics is not None and intrinsics[0] > 0.0 and intrinsics[1] > 0.0:
+    kept = _decimate_with_roi(rows, x_off, y_off, z_off, step, min_z, max_z, max_abs_x, cap,
+                              roi_xyxy, intrinsics, roi_margin_px)
+  else:
+    kept = _decimate_no_roi(rows, x_off, y_off, z_off, step, min_z, min(max_z, float(near_z)),
+                            max_z, max_abs_x, cap)
+  return (kept.tobytes(), int(kept.shape[0])) if kept.shape[0] > 0 else (b"", 0)
 
 
 class CloudRelayNode(Node):
@@ -113,6 +116,7 @@ class CloudRelayNode(Node):
     info_topic = str(p("color_info_topic", "/camera/color/camera_info"))
     self._stride = int(p("sample_stride", DEFAULT_STRIDE))
     self._min_z = float(p("min_z_m", DEFAULT_MIN_Z_M))
+    self._near_z = float(p("near_z_m", DEFAULT_NEAR_Z_M))
     self._max_z = float(p("max_z_m", DEFAULT_MAX_Z_M))
     self._max_pts = int(p("max_points", DEFAULT_MAX_POINTS))
     self._max_abs_x = float(p("max_abs_x_m", DEFAULT_MAX_ABS_X_M))
@@ -147,7 +151,8 @@ class CloudRelayNode(Node):
     payload, count = decimate_pointcloud_bytes(
         bytes(msg.data), int(msg.point_step), offs["x"], offs["y"], offs["z"],
         self._stride, self._min_z, self._max_z, self._max_pts, self._max_abs_x,
-        roi_xyxy=roi, intrinsics=self._intrinsics, roi_margin_px=self._roi_margin_px)
+        roi_xyxy=roi, intrinsics=self._intrinsics, roi_margin_px=self._roi_margin_px,
+        near_z=self._near_z)
     if count <= 0:
       return
     out = PointCloud2()

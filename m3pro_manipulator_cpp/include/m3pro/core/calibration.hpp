@@ -214,7 +214,7 @@ struct PointCloudParams {
   double max_abs_y_base_m{0.38};
   double min_object_height_m{0.020};
   double max_object_height_m{0.160};
-  double max_cluster_extent_m{0.110};
+  double max_cluster_extent_m{0.220};
   double bbox_margin_px{18.0};
   double track_jump_gate_m{0.18};
   bool human_guard_enabled{false};

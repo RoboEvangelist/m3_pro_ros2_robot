@@ -203,11 +203,15 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
 
     # Cloud relay keeps finite workspace points and preserves full-density ROI.
     pts = np.zeros((20, 4), dtype="<f4")
-    pts[:10, 2] = 0.45
+    pts[:10, 2] = 0.75
     pts[10:15, 2] = np.nan
     pts[15:, 2] = 3.0
     raw_out, n_out = CR.decimate_pointcloud_bytes(pts.tobytes(), 16, 0, 4, 8, stride=2, min_z=0.08, max_z=1.25)
     self.assertEqual(n_out, 5)
+    mid = np.zeros((10, 4), dtype="<f4")
+    mid[:, 2] = 0.52
+    _, n_mid = CR.decimate_pointcloud_bytes(mid.tobytes(), 16, 0, 4, 8, stride=6, min_z=0.08, max_z=0.95)
+    self.assertEqual(n_mid, 5)
     self.assertEqual(len(raw_out), 80)
     near_pts = np.zeros((36, 4), dtype="<f4")
     near_pts[:, 2] = 0.22

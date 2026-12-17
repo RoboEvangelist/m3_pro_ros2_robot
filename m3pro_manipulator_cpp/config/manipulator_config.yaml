@@ -151,7 +151,7 @@ pointcloud:
   max_abs_y_base_m: 0.38
   min_object_height_m: 0.020
   max_object_height_m: 0.160
-  max_cluster_extent_m: 0.110
+  max_cluster_extent_m: 0.220
   bbox_margin_px: 8.0
   track_jump_gate_m: 0.18
   human_guard_enabled: false
