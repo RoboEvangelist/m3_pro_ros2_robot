@@ -86,7 +86,9 @@ Status CalibrationConfig::validate() const noexcept {
       pc.grid_cell_size_m <= 0.0 || pc.cluster_radius_m < 0.005 || pc.cluster_radius_m > 0.25 ||
       pc.min_x_base_m >= pc.max_x_base_m || pc.max_abs_y_base_m <= 0.0 ||
       pc.min_object_height_m <= 0.0 || pc.min_object_height_m >= pc.max_object_height_m ||
-      pc.max_cluster_extent_m <= 0.0 || pc.bbox_margin_px < 0.0 || pc.track_jump_gate_m <= 0.0) {
+      pc.max_cluster_extent_m <= 0.0 || pc.bbox_margin_px < 0.0 || pc.track_jump_gate_m <= 0.0 ||
+      pc.workspace_border_margin_m < 0.0 || pc.skin_veto_ratio_max <= 0.0 ||
+      pc.skin_veto_ratio_max > 1.0 || pc.max_close_target_drift_m <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid pointcloud cluster parameters");
   }
   if (supervisor.required_consistent_samples == 0 || supervisor.sample_spread_tol_m <= 0.0 ||
@@ -106,7 +108,9 @@ Status CalibrationConfig::validate() const noexcept {
       cg.step_period_ms <= 0 || cg.step_settle_ms < 0 || cg.telemetry_stale_ms <= 0 ||
       cg.target_grip_current_a <= 0.0 || cg.max_stall_current_a <= cg.target_grip_current_a ||
       cg.rail_internal_resistance_ohm <= 0.0 || cg.load_ema_alpha <= 0.0 ||
-      cg.load_ema_alpha > 1.0 || cg.contact_confirm_samples == 0) {
+      cg.load_ema_alpha > 1.0 || cg.contact_confirm_samples == 0 ||
+      cg.max_lift_current_a <= cg.target_grip_current_a || cg.max_lift_tracking_err_deg <= 0.0 ||
+      cg.max_hold_tug_current_a <= cg.target_grip_current_a) {
     return Status::error(StatusCode::kValidationFailed, "Invalid compliant_gripper parameters");
   }
   return Status::success();

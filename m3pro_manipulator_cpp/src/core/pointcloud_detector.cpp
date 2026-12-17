@@ -28,6 +28,11 @@ uint8_t encode_color_mask(
       }
     }
   }
+  constexpr uint8_t kSkinMaskBit = 0x80U;
+  if (r >= 80 && g >= 40 && b >= 20 && r > g && g >= b && (r - b) >= 20 &&
+      hv >= 3 && hv <= 23 && sv >= 30 && sv <= 170) {
+    mask |= kSkinMaskBit;
+  }
   return mask;
 }
 

@@ -24,6 +24,7 @@ void CompliantGripperController::on_direct_load_amps(
   }
   last_direct_ns_ = now_ns;
   ++direct_sample_seq_;
+  if (phase_ == Phase::kDone) last_load_a_ = std::max(0.0, direct_load_a_ - direct_tare_a_);
 }
 
 void CompliantGripperController::on_rail_power(
@@ -53,6 +54,15 @@ void CompliantGripperController::on_rail_power(
   }
   last_rail_ns_ = now_ns;
   ++rail_sample_seq_;
+  if (has_rail_ref_ && phase_ == Phase::kDone) {
+    last_load_a_ = std::max(sag_load_a_, std::max(0.0, direct_load_a_ - direct_tare_a_));
+  }
+}
+
+double CompliantGripperController::live_load_amps(
+    const uint64_t now_ns, const CompliantGripperParams& p, double& raw_load_out,
+    uint64_t& token_out, bool& fresh_out) const noexcept {
+  return active_load_amps(now_ns, p, token_out, raw_load_out, fresh_out);
 }
 
 double CompliantGripperController::active_load_amps(

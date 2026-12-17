@@ -198,6 +198,7 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
     read_opt(pc, "enabled", cfg.pointcloud.enabled);
     read_opt(pc, "sample_stride", cfg.pointcloud.sample_stride);
     read_opt(pc, "min_cluster_points", cfg.pointcloud.min_cluster_points);
+    read_opt(pc, "human_guard_enabled", cfg.pointcloud.human_guard_enabled);
     read_doubles(pc, {
         {"grid_cell_size_m", &cfg.pointcloud.grid_cell_size_m},
         {"cluster_radius_m", &cfg.pointcloud.cluster_radius_m},
@@ -208,7 +209,10 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
         {"max_object_height_m", &cfg.pointcloud.max_object_height_m},
         {"max_cluster_extent_m", &cfg.pointcloud.max_cluster_extent_m},
         {"bbox_margin_px", &cfg.pointcloud.bbox_margin_px},
-        {"track_jump_gate_m", &cfg.pointcloud.track_jump_gate_m}});
+        {"track_jump_gate_m", &cfg.pointcloud.track_jump_gate_m},
+        {"workspace_border_margin_m", &cfg.pointcloud.workspace_border_margin_m},
+        {"skin_veto_ratio_max", &cfg.pointcloud.skin_veto_ratio_max},
+        {"max_close_target_drift_m", &cfg.pointcloud.max_close_target_drift_m}});
   }
   return true;
 }
@@ -230,7 +234,10 @@ void load_compliant_gripper(const YAML::Node& root, CalibrationConfig& cfg) {
       {"target_grip_current_a", &cfg.compliant_gripper.target_grip_current_a},
       {"max_stall_current_a", &cfg.compliant_gripper.max_stall_current_a},
       {"rail_internal_resistance_ohm", &cfg.compliant_gripper.rail_internal_resistance_ohm},
-      {"load_ema_alpha", &cfg.compliant_gripper.load_ema_alpha}});
+      {"load_ema_alpha", &cfg.compliant_gripper.load_ema_alpha},
+      {"max_lift_current_a", &cfg.compliant_gripper.max_lift_current_a},
+      {"max_lift_tracking_err_deg", &cfg.compliant_gripper.max_lift_tracking_err_deg},
+      {"max_hold_tug_current_a", &cfg.compliant_gripper.max_hold_tug_current_a}});
   read_opt(cg, "pre_close_time_ms", cfg.compliant_gripper.pre_close_time_ms);
   read_opt(cg, "step_period_ms", cfg.compliant_gripper.step_period_ms);
   read_opt(cg, "step_settle_ms", cfg.compliant_gripper.step_settle_ms);

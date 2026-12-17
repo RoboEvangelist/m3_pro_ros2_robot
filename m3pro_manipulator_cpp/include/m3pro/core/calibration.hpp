@@ -179,6 +179,10 @@ struct CompliantGripperParams {
   double load_ema_alpha{0.45};
   uint32_t contact_confirm_samples{2};
   int64_t telemetry_stale_ms{600};
+  // Indirect shared-rail current/lag limits protecting arm servos & lifted targets (ASSUMPTION / TO VERIFY).
+  double max_lift_current_a{0.34};
+  double max_lift_tracking_err_deg{18.0};
+  double max_hold_tug_current_a{0.32};
 };
 
 struct SupervisorParams {
@@ -213,6 +217,10 @@ struct PointCloudParams {
   double max_cluster_extent_m{0.110};
   double bbox_margin_px{18.0};
   double track_jump_gate_m{0.18};
+  bool human_guard_enabled{true};
+  double workspace_border_margin_m{0.025};
+  double skin_veto_ratio_max{0.45};
+  double max_close_target_drift_m{0.028};
 };
 
 struct CalibrationConfig {

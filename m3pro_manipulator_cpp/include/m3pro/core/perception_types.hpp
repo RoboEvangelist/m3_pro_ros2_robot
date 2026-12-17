@@ -82,6 +82,34 @@ constexpr bool contains_ascii_icase(
   return false;
 }
 
+constexpr bool is_ascii_alpha(const char c) noexcept {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+constexpr bool contains_word_icase(
+    const std::string_view haystack, const std::string_view word) noexcept {
+  if (word.empty() || word.size() > haystack.size()) return false;
+  for (std::size_t i = 0; i + word.size() <= haystack.size(); ++i) {
+    if (i > 0 && is_ascii_alpha(haystack[i - 1])) continue;
+    const std::size_t end = i + word.size();
+    if (end < haystack.size() && is_ascii_alpha(haystack[end])) continue;
+    bool ok = true;
+    for (std::size_t j = 0; j < word.size(); ++j) {
+      if (ascii_to_lower(haystack[i + j]) != ascii_to_lower(word[j])) { ok = false; break; }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+constexpr bool is_human_part_text(const std::string_view text) noexcept {
+  for (const std::string_view tok : {"person", "human", "hand", "hands", "finger", "fingers",
+      "thumb", "thumbs", "wrist", "arm", "arms", "toe", "toes", "foot", "feet", "leg", "legs", "face"}) {
+    if (contains_word_icase(text, tok)) return true;
+  }
+  return false;
+}
+
 constexpr ColorId color_id_from_text(const std::string_view text) noexcept {
   if (contains_ascii_icase(text, "green") || contains_ascii_icase(text, "teal")) {
     return ColorId::kGreen;
@@ -143,6 +171,7 @@ struct BlockMeasurement3D {
   int v_px{0};
   uint32_t valid_depth_points{0};
   uint64_t stamp_ns{0};
+  bool human_part_suspected{false};
 };
 
 struct Twist2D {

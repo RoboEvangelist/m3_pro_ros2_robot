@@ -94,6 +94,9 @@ class CompliantGripperController {
   double pre_close_deg() const noexcept { return pre_close_deg_; }
   double max_target_deg() const noexcept { return max_target_deg_; }
   double last_load_amps() const noexcept { return last_load_a_; }
+  double live_load_amps(
+      uint64_t now_ns, const CompliantGripperParams& p, double& raw_load_out,
+      uint64_t& token_out, bool& fresh_out) const noexcept;
   GripCloseStopReason stop_reason() const noexcept { return stop_reason_; }
   GripTelemetryStatus telemetry_status(
       uint64_t now_ns, const CompliantGripperParams& p) const noexcept;

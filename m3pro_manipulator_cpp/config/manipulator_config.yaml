@@ -154,6 +154,10 @@ pointcloud:
   max_cluster_extent_m: 0.110
   bbox_margin_px: 8.0
   track_jump_gate_m: 0.18
+  human_guard_enabled: true
+  workspace_border_margin_m: 0.025
+  skin_veto_ratio_max: 0.45
+  max_close_target_drift_m: 0.028
 
 compliant_gripper:
   # Admittance + virtual-spring compliant gripper closing using live current/rail-sag sensing.
@@ -174,3 +178,6 @@ compliant_gripper:
   load_ema_alpha: 0.45
   contact_confirm_samples: 2
   telemetry_stale_ms: 600
+  max_lift_current_a: 0.34
+  max_lift_tracking_err_deg: 18.0
+  max_hold_tug_current_a: 0.32

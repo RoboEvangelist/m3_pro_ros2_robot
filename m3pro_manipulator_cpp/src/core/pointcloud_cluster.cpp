@@ -72,10 +72,12 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
   const uint8_t target_bit =
       (query_color != ColorId::kAny) ? static_cast<uint8_t>(1U << static_cast<uint8_t>(query_color)) : 0U;
 
+  constexpr uint8_t kSkinMaskBit = 0x80U;
   for (uint16_t cid = 1U; cid <= n_clusters; ++cid) {
     cluster_pts_.clear();
     Eigen::Vector3d cam_sum = Eigen::Vector3d::Zero();
-    uint32_t color_hits = 0;
+    uint32_t color_hits = 0, skin_hits = 0;
+    double min_x = 1e9, max_x = -1e9, max_abs_y = 0.0;
     for (std::size_t fi = 0; fi < fg_sample_indices_.size() && fi < fg_labels.size(); ++fi) {
       if (fg_labels[fi] != cid) {
         continue;
@@ -83,6 +85,9 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
       const CloudSample& s = samples_[fg_sample_indices_[fi]];
       cluster_pts_.try_push(s.p_base);
       cam_sum += s.p_cam;
+      min_x = std::min(min_x, s.p_base.x()); max_x = std::max(max_x, s.p_base.x());
+      max_abs_y = std::max(max_abs_y, std::fabs(s.p_base.y()));
+      if ((s.color_mask & kSkinMaskBit) != 0U) ++skin_hits;
       if (target_bit != 0U && (s.color_mask & target_bit) != 0U) {
         ++color_hits;
       }
@@ -124,6 +129,16 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
     cand.confidence = std::clamp(
         static_cast<double>(cluster_pts_.size()) / static_cast<double>(pc.min_cluster_points * 4U),
         0.5, 1.0);
+    if (pc.human_guard_enabled) {
+      const bool border_limb =
+          (min_x <= pc.min_x_base_m + pc.workspace_border_margin_m) ||
+          (max_x >= pc.max_x_base_m - pc.workspace_border_margin_m) ||
+          (max_abs_y >= pc.max_abs_y_base_m - pc.workspace_border_margin_m) ||
+          (height_above_floor >= pc.max_object_height_m - pc.workspace_border_margin_m);
+      const bool skin_like = cloud.has_rgb &&
+          (static_cast<double>(skin_hits) >= pc.skin_veto_ratio_max * static_cast<double>(cluster_pts_.size()));
+      cand.human_part_suspected = border_limb || skin_like;
+    }
     cand.stamp_ns = stamp_ns;
     out_clusters.try_push(cand);
     if (metrics_ != nullptr) {
