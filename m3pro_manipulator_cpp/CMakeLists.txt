@@ -43,6 +43,7 @@ add_library(m3pro_core STATIC
   src/core/jaw_verifier.cpp
   src/core/grasp_controller.cpp
   src/core/grasp_approach.cpp
+  src/core/grasp_safety_guards.cpp
 )
 set_target_properties(m3pro_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(m3pro_core

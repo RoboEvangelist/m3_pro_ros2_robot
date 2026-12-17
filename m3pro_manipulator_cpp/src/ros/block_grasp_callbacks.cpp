@@ -139,6 +139,10 @@ void BlockGraspNode::on_pointcloud(
     return;
   }
   latest_pc_msg_ = msg;
+  if (!m3pro::core::grasp_state_uses_target_search(supervisor_->state())) {
+    metrics_->frames_processed.fetch_add(1, std::memory_order_relaxed);
+    metrics_->record_frame_latency(steady_now_ns() - t_start); return;
+  }
   estimator_->snapshot(t_start, arm_snap_);
   const bool bbox_fresh =
       has_external_bbox_ && ((t_start - external_bbox_stamp_ns_) <= measurement_stale_ns_);
@@ -166,7 +170,8 @@ void BlockGraspNode::on_pointcloud(
 
 void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
   const uint64_t t_start = steady_now_ns();
-  if (last_pc_rx_ns_ != 0U && (t_start - last_pc_rx_ns_) < measurement_stale_ns_) {
+  if ((last_pc_rx_ns_ != 0U && (t_start - last_pc_rx_ns_) < measurement_stale_ns_) ||
+      !m3pro::core::grasp_state_uses_target_search(supervisor_->state())) {
     return;
   }
   const bool is_rgb = (msg.encoding == "rgb8");

@@ -59,6 +59,7 @@ bool GraspSupervisor::try_lock_and_plan(
     return false;
   }
   locked_target_ = avg;
+  if (veto_human_locked_target(now_ns)) return false;
   if (metrics_ != nullptr) metrics_->ik_queries.fetch_add(1, std::memory_order_relaxed);
   double cand_close = kin_->calibration().gripper.close_deg;
   StatusCode plan_status = StatusCode::kOk;
@@ -310,7 +311,7 @@ void GraspSupervisor::tick_release_abandon(
     return;
   }
   if (state_ == GraspSupervisorState::kReleaseAbandon) {
-    step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, grasp_ik_.kin_deg,
+    step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, release_pose_kin_deg_,
                    calib.gripper.open_deg, calib.arm.gripper_time_ms,
                    StageId::kReleaseAbandon, GraspSupervisorState::kReleaseRetract);
     return;

@@ -154,7 +154,7 @@ pointcloud:
   max_cluster_extent_m: 0.110
   bbox_margin_px: 8.0
   track_jump_gate_m: 0.18
-  human_guard_enabled: true
+  human_guard_enabled: false
   workspace_border_margin_m: 0.025
   skin_veto_ratio_max: 0.45
   max_close_target_drift_m: 0.028

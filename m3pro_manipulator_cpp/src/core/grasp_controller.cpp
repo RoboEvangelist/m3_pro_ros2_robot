@@ -54,6 +54,7 @@ void GraspSupervisor::enter_state(const GraspSupervisorState next, const uint64_
     sample_buf_.clear();
     last_sample_stamp_ns_ = 0;
   }
+  on_enter_safety_guard_state(next);
   if (next == GraspSupervisorState::kCloseGripper && kin_ != nullptr && kin_->initialized()) {
     compliant_gripper_.begin(*kin_, effective_grasp_width_m_, adaptive_close_deg_, now_ns);
     active_grip_hold_deg_ = compliant_gripper_.hold_deg();
@@ -85,9 +86,7 @@ void GraspSupervisor::fail(const StatusCode code, const uint64_t now_ns) noexcep
   record_target_cooldown(now_ns);
   state_ = GraspSupervisorState::kFailed;
   state_enter_ns_ = now_ns;
-  if (metrics_ != nullptr) {
-    metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
-  }
+  if (metrics_ != nullptr) metrics_->grasp_failures.fetch_add(1, std::memory_order_relaxed);
   emit_trace(now_ns, StageId::kFailed, code);
 }
 
@@ -147,9 +146,7 @@ void GraspSupervisor::step_arm_phase(
       const CollisionReport safety = guard_->check_trajectory(
           *kin_, arm_snapshot.kin_deg, arm_snapshot.gripper.wire_deg, target_kin_deg, target_grip_deg);
       if (!safety.safe) {
-        if (metrics_ != nullptr) {
-          metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
-        }
+        if (metrics_ != nullptr) metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
         emit_trace(now_ns, StageId::kSafetyReject, StatusCode::kSelfCollision,
                    static_cast<double>(safety.zone), safety.min_clearance_m);
         fail(StatusCode::kSelfCollision, now_ns);
@@ -210,6 +207,7 @@ void GraspSupervisor::tick(
   const CalibrationConfig& calib = kin_->calibration();
   const uint64_t elapsed_ms =
       (now_ns >= state_enter_ns_) ? ((now_ns - state_enter_ns_) / kMsToNs) : 0ULL;
+  if (check_active_safety_guards(now_ns, elapsed_ms, arm_snapshot, latest_measurement)) return;
 
   switch (state_) {
     case GraspSupervisorState::kIdle:

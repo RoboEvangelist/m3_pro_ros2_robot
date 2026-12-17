@@ -108,6 +108,13 @@ constexpr std::string_view grasp_outcome_name(
   return (st == GraspSupervisorState::kIdle) ? "IDLE" : "ACTIVE";
 }
 
+constexpr bool grasp_state_uses_target_search(const GraspSupervisorState st) noexcept {
+  return st == GraspSupervisorState::kIdle || st == GraspSupervisorState::kAcquireTarget ||
+         st == GraspSupervisorState::kApproachBase || st == GraspSupervisorState::kSettleRemeasure ||
+         st == GraspSupervisorState::kAbandoned || st == GraspSupervisorState::kSucceeded ||
+         st == GraspSupervisorState::kFailed;
+}
+
 inline constexpr std::size_t kMaxTargetCooldowns = 8U;
 
 struct TargetCooldownEntry {
@@ -162,6 +169,8 @@ class GraspSupervisor {
   void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
   void on_rail_power_sample(
       const double rail_v, const double soc_a, const uint64_t now_ns) noexcept;
+  void on_external_human_veto(
+      uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot) noexcept;
   void tick(
       const uint64_t now_ns,
       const ArmConfigurationSnapshot& arm_snapshot,
@@ -212,6 +221,11 @@ class GraspSupervisor {
       const double v3 = 0.0) noexcept;
   void enter_state(const GraspSupervisorState next, const uint64_t now_ns) noexcept;
   void record_target_cooldown(const uint64_t now_ns) noexcept;
+  void on_enter_safety_guard_state(GraspSupervisorState next) noexcept;
+  bool veto_human_locked_target(uint64_t now_ns) noexcept;
+  bool check_active_safety_guards(
+      uint64_t now_ns, uint64_t elapsed_ms, const ArmConfigurationSnapshot& arm_snapshot,
+      const BlockMeasurement3D* latest_measurement) noexcept;
   void fail(const StatusCode code, const uint64_t now_ns) noexcept;
   void abandon(const StatusCode code, const uint64_t now_ns) noexcept;
   void stop_base() noexcept;
@@ -285,6 +299,9 @@ class GraspSupervisor {
   double effective_grasp_width_m_{0.035};
   std::size_t active_angle_idx_{0};
   int grasp_angle_attempt_{0};
+  uint32_t lift_overload_count_{0};
+  uint64_t last_guard_token_{0};
+  JointArray5 release_pose_kin_deg_{kDefaultInitKinDeg};
   uint64_t plan_seq_{0};
   double last_plan_us_{0.0};
   double last_spread_mm_{0.0};
