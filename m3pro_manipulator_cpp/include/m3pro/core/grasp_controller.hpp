@@ -178,6 +178,11 @@ class GraspSupervisor {
   double active_grip_hold_deg() const noexcept { return active_grip_hold_deg_; }
   double last_load_amps() const noexcept { return compliant_gripper_.last_load_amps(); }
   GripCloseStopReason grip_stop_reason() const noexcept { return compliant_gripper_.stop_reason(); }
+  GripTelemetryStatus grip_telemetry_status(const uint64_t now_ns) const noexcept {
+    return (kin_ != nullptr && kin_->initialized())
+               ? compliant_gripper_.telemetry_status(now_ns, kin_->calibration().compliant_gripper)
+               : GripTelemetryStatus{};
+  }
   bool is_target_in_cooldown(const Eigen::Vector3d& pos_base, uint64_t now_ns) const noexcept;
   bool holding_elevated() const noexcept { return holding_elevated_; }
   std::size_t active_angle_index() const noexcept { return active_angle_idx_; }

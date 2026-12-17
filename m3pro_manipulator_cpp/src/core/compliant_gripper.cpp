@@ -79,6 +79,29 @@ double CompliantGripperController::active_load_amps(
   return sag_load_a_;
 }
 
+GripTelemetryStatus CompliantGripperController::telemetry_status(
+    const uint64_t now_ns, const CompliantGripperParams& p) const noexcept {
+  const uint64_t stale_ns =
+      static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
+  const bool d_ok =
+      (last_direct_ns_ > 0 && now_ns >= last_direct_ns_ && (now_ns - last_direct_ns_) <= stale_ns);
+  const bool r_ok =
+      (last_rail_ns_ > 0 && now_ns >= last_rail_ns_ && (now_ns - last_rail_ns_) <= stale_ns);
+  if (d_ok && (!r_ok || direct_load_a_ >= sag_load_a_ || last_direct_ns_ >= last_rail_ns_)) {
+    return {GripTelemetrySource::kDirectAmps, (now_ns - last_direct_ns_) / kMsToNs, true};
+  }
+  if (r_ok) {
+    return {GripTelemetrySource::kRailSag, (now_ns - last_rail_ns_) / kMsToNs, true};
+  }
+  if (last_direct_ns_ == 0 && last_rail_ns_ == 0) {
+    return GripTelemetryStatus{};
+  }
+  const bool pick_direct = (last_direct_ns_ >= last_rail_ns_);
+  const uint64_t ts = pick_direct ? last_direct_ns_ : last_rail_ns_;
+  const uint64_t age = (now_ns >= ts) ? ((now_ns - ts) / kMsToNs) : 0ULL;
+  return {pick_direct ? GripTelemetrySource::kDirectAmps : GripTelemetrySource::kRailSag, age, false};
+}
+
 GripStepAction CompliantGripperController::apply_relief_stop(
     const uint64_t now_ns, const CompliantGripperParams& p, const double backoff_deg,
     const GripCloseStopReason reason, double& target_grip_deg_out,

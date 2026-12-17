@@ -12,6 +12,8 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include "m3pro/core/arm_state_estimator.hpp"
 #include "m3pro/core/config_loader.hpp"
@@ -257,4 +259,54 @@ TEST_F(FaultMatrixTest, AbandonedCooldownElevatedHoldAutoLowerAndPointCloudVerif
   std::string joined; for (const auto& x : statuses) joined += x;
   EXPECT_NE(joined.find("\"outcome\":\"SKIPPED\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"PICKED\""), std::string::npos);
   EXPECT_NE(joined.find("\"outcome\":\"ESTOP\""), std::string::npos); EXPECT_NE(joined.find("\"det_src\":\"pc3d\""), std::string::npos);
+}
+
+TEST_F(FaultMatrixTest, SimultaneousOwnersWatchdogEstopAndRingBufferDiagnostics) {
+  SimRig r; ASSERT_TRUE(init_rig(r)); ArmConfigurationSnapshot snap; ASSERT_TRUE(r.est->snapshot(r.now_ns, snap));
+  rclcpp::NodeOptions opts;
+  opts.append_parameter_override("urdf_path", cfg_path("M3Pro.urdf")).append_parameter_override("offset_yaml_path", cfg_path("offset_value.yaml"))
+      .append_parameter_override("config_yaml_path", cfg_path("manipulator_config.yaml")).append_parameter_override("dry_run", false)
+      .arguments({"--ros-args", "-r", "__node:=fault_owner_wd_node"});
+  const auto grasp = std::make_shared<m3pro::ros::BlockGraspNode>(opts);
+  const auto tester = std::make_shared<rclcpp::Node>("fault_owner_wd_tester");
+  std::vector<std::string> statuses; geometry_msgs::msg::Twist last_tw; diagnostic_msgs::msg::DiagnosticArray last_diag;
+  const auto sub_st = tester->create_subscription<std_msgs::msg::String>("/m3pro/grasp_status", 10, [&](const std_msgs::msg::String::SharedPtr m) { statuses.push_back(m->data); });
+  const auto sub_tw = tester->create_subscription<geometry_msgs::msg::Twist>("/cmd_vel", 10, [&](const geometry_msgs::msg::Twist::SharedPtr m) { last_tw = *m; });
+  const auto sub_dg = tester->create_subscription<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 10, [&](const diagnostic_msgs::msg::DiagnosticArray::SharedPtr m) { last_diag = *m; });
+  const auto pub_ci = tester->create_publisher<sensor_msgs::msg::CameraInfo>("/camera/color/camera_info", 10);
+  const auto pub_pc = tester->create_publisher<sensor_msgs::msg::PointCloud2>("/camera/depth_registered/points", 10);
+  const auto pub_prompt = tester->create_publisher<std_msgs::msg::String>("/grasp_prompt", 10);
+  const auto pub_vel = tester->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+  const auto pub_rv = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/rail_voltage_v", 10);
+  const auto pub_sc = tester->create_publisher<std_msgs::msg::Float32>("/m3pro/soc_current_a", 10);
+  rclcpp::executors::SingleThreadedExecutor exec; exec.add_node(grasp); exec.add_node(tester);
+  sensor_msgs::msg::CameraInfo ci; ci.width = 640; ci.height = 480; ci.k = {480.9, 0.0, 322.3, 0.0, 480.9, 240.8, 0.0, 0.0, 1.0};
+  std::vector<uint8_t> raw_pc; uint32_t w_pts = 0; build_optical_cloud(r.cal, snap, 0.65, 0.0, 0.035, false, raw_pc, w_pts);
+  sensor_msgs::msg::PointCloud2 pc; pc.header.frame_id = "camera_color_optical_frame"; pc.height = 1U; pc.width = w_pts; pc.point_step = 16U; pc.row_step = w_pts * 16U; pc.data = raw_pc;
+  const char* nms[4]{"x", "y", "z", "rgb"}; for (uint32_t i = 0; i < 4U; ++i) { sensor_msgs::msg::PointField f; f.name = nms[i]; f.offset = i * 4U; f.datatype = 7U; f.count = 1U; pc.fields.push_back(f); }
+  pub_sc->publish(std_msgs::msg::Float32{}.set__data(0.5f)); pub_rv->publish(std_msgs::msg::Float32{}.set__data(11.2f));
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some();
+  for (int i = 0; i < 12 && grasp->supervisor_state() != GraspSupervisorState::kApproachBase; ++i) {
+    pub_ci->publish(ci); pub_pc->publish(pc); exec.spin_some(); grasp->trigger_control_tick_now(); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_EQ(grasp->supervisor_state(), GraspSupervisorState::kApproachBase);
+  geometry_msgs::msg::Twist ext_tw; ext_tw.linear.x = -0.09; pub_vel->publish(ext_tw);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5)); exec.spin_some(); grasp->trigger_control_tick_now(); exec.spin_some();
+  EXPECT_GE(grasp->metrics().command_conflicts.load(), 1u); EXPECT_TRUE(grasp->command_sink().estop_latched());
+  EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kIdle); EXPECT_DOUBLE_EQ(last_tw.linear.x, 0.0);
+  const auto vetoes_before = grasp->metrics().safety_rejections.load();
+  grasp->command_sink().send_cmd_vel({0.10, 0.0, 0.0}); grasp->command_sink().send_arm6_wire(kin_to_wire({90.0, 125.0, 0.0, 5.0, 90.0}, 30.0, 500));
+  EXPECT_EQ(grasp->metrics().safety_rejections.load(), vetoes_before + 2u);
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("red")); exec.spin_some(); EXPECT_FALSE(grasp->command_sink().estop_latched());
+  pub_prompt->publish(std_msgs::msg::String{}.set__data("abort")); exec.spin_some(); grasp->command_sink().set_estop_latched(false);
+  grasp->command_sink().send_cmd_vel({0.08, 0.0, 0.0}); exec.spin_some();
+  EXPECT_TRUE(grasp->command_sink().step_watchdog(m3pro::ros::steady_now_ns() + 400'000'000ULL));
+  EXPECT_GE(grasp->metrics().watchdog_stops.load(), 1u); exec.spin_some(); EXPECT_DOUBLE_EQ(last_tw.linear.x, 0.0);
+  grasp->trigger_control_tick_now(); exec.spin_some();
+  std::string joined; for (const auto& s : statuses) joined += s;
+  EXPECT_NE(joined.find("\"error\":\"COMMAND_CONFLICT\""), std::string::npos); EXPECT_NE(joined.find("\"outcome\":\"ESTOP\""), std::string::npos);
+  ASSERT_FALSE(last_diag.status.empty());
+  const auto find_kv = [&](const char* k) -> std::string { for (const auto& kv : last_diag.status[0].values) if (kv.key == k) return kv.value; return {}; };
+  EXPECT_FALSE(find_kv("recent_trace").empty()); EXPECT_EQ(find_kv("grip_telemetry_source"), "ina3221_sag");
+  EXPECT_EQ(find_kv("command_conflicts"), "1"); EXPECT_EQ(find_kv("watchdog_stops"), "1");
 }

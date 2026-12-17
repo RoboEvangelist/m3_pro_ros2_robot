@@ -18,6 +18,27 @@ enum class GripCloseStopReason : uint8_t {
   kTelemetryStale,
 };
 
+enum class GripTelemetrySource : uint8_t {
+  kNone = 0,
+  kDirectAmps,
+  kRailSag,
+};
+
+constexpr std::string_view grip_telemetry_source_name(const GripTelemetrySource s) noexcept {
+  switch (s) {
+    case GripTelemetrySource::kNone: return "none";
+    case GripTelemetrySource::kDirectAmps: return "direct_amps";
+    case GripTelemetrySource::kRailSag: return "ina3221_sag";
+  }
+  return "none";
+}
+
+struct GripTelemetryStatus {
+  GripTelemetrySource source{GripTelemetrySource::kNone};
+  uint64_t age_ms{0};
+  bool fresh{false};
+};
+
 constexpr std::string_view grip_stop_reason_name(const GripCloseStopReason r) noexcept {
   switch (r) {
     case GripCloseStopReason::kNone:
@@ -74,6 +95,8 @@ class CompliantGripperController {
   double max_target_deg() const noexcept { return max_target_deg_; }
   double last_load_amps() const noexcept { return last_load_a_; }
   GripCloseStopReason stop_reason() const noexcept { return stop_reason_; }
+  GripTelemetryStatus telemetry_status(
+      uint64_t now_ns, const CompliantGripperParams& p) const noexcept;
 
  private:
   enum class Phase : uint8_t {

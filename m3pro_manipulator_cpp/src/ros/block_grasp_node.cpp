@@ -177,12 +177,14 @@ BlockGraspNode::BlockGraspNode(
       decl_str("rail_voltage_topic", "/m3pro/rail_voltage_v"), qos_depth,
       [this](const std_msgs::msg::Float32::SharedPtr msg) {
         has_fast_rail_ = true;
+        used_battery_fallback_ = false;
         supervisor_->on_rail_power_sample(msg->data, latest_soc_a_, steady_now_ns());
       });
   battery_sub_ = create_subscription<std_msgs::msg::Float32>(
       decl_str("battery_topic", "/battery"), qos_depth,
       [this](const std_msgs::msg::Float32::SharedPtr msg) {
         if (!has_fast_rail_) {
+          used_battery_fallback_ = true;
           supervisor_->on_rail_power_sample(msg->data, 0.0, steady_now_ns());
         }
       });

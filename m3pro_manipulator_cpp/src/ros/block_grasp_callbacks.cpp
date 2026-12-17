@@ -316,33 +316,4 @@ void BlockGraspNode::on_control_tick() {
   }
 }
 
-void BlockGraspNode::publish_diagnostics() {
-  diagnostic_msgs::msg::DiagnosticArray arr;
-  arr.header.stamp = now();
-  diagnostic_msgs::msg::DiagnosticStatus st;
-  st.name = "m3pro_block_grasp";
-  st.level = (supervisor_->state() == m3pro::core::GraspSupervisorState::kFailed ||
-              supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned)
-                 ? diagnostic_msgs::msg::DiagnosticStatus::WARN
-                 : diagnostic_msgs::msg::DiagnosticStatus::OK;
-  st.message = std::string(m3pro::core::grasp_state_name(supervisor_->state()));
-  const auto add_kv = [&](const char* k, const std::string& v) {
-    diagnostic_msgs::msg::KeyValue kv;
-    kv.key = k;
-    kv.value = v;
-    st.values.push_back(kv);
-  };
-  add_kv("detector_2d_backend", std::string(detector_->backend_name()));
-  add_kv("pointcloud_3d_backend", std::string(pc_detector_->backend_name()));
-  add_kv("frames_processed", std::to_string(metrics_->frames_processed.load()));
-  add_kv("detections_valid", std::to_string(metrics_->detections_valid.load()));
-  add_kv("ik_queries", std::to_string(metrics_->ik_queries.load()));
-  add_kv("ik_successes", std::to_string(metrics_->ik_successes.load()));
-  add_kv("safety_rejections", std::to_string(metrics_->safety_rejections.load()));
-  add_kv("compliant_load_stops", std::to_string(metrics_->compliant_load_stops.load()));
-  add_kv("trace_events", std::to_string(tracer_->total_recorded()));
-  arr.status.push_back(st);
-  diag_pub_->publish(arr);
-}
-
 }  // namespace m3pro::ros

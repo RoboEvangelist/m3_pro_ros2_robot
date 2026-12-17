@@ -100,6 +100,7 @@ class BlockGraspNode final : public rclcpp::Node {
   bool enforce_single_owner_{true};
   bool has_external_bbox_{false};
   bool has_fast_rail_{false};
+  bool used_battery_fallback_{false};
   bool last_det_from_pc_{false};
   std::string arm6_topic_{};
   std::string cmd_vel_topic_{};
