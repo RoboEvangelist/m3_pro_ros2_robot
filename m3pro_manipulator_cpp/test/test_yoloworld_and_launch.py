@@ -154,11 +154,11 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
     actions_fresh = AL.select_autonomous_nodes(
         PKG_DIR, "true", "any", "red cylinder", "", "true", AL.DEFAULT_WEIGHTS, "true",
         running_nodes=set())
-    self.assertEqual([type(a).__name__ for a in actions_fresh].count("Node"), 4)
+    self.assertEqual([type(a).__name__ for a in actions_fresh].count("Node"), 5)
     actions_dedup = AL.select_autonomous_nodes(
         PKG_DIR, "true", "any", "red cylinder", "", "true", AL.DEFAULT_WEIGHTS, "true",
         running_nodes={"/m3pro_robot_bringup", "/m3pro_arm_feedback_node"})
-    self.assertEqual([type(a).__name__ for a in actions_dedup].count("Node"), 2)
+    self.assertEqual([type(a).__name__ for a in actions_dedup].count("Node"), 3)
     self.assertEqual([type(a).__name__ for a in actions_dedup].count("LogInfo"), 2)
 
   def test_detector_2d_factory_rtdetr_yolo_hsv_and_cloud_relay(self) -> None:
@@ -251,7 +251,7 @@ class YoloWorldAndBringupRosTest(unittest.TestCase):
         PKG_DIR, "false", "any", "red cylinder", "user@host", "true", AL.DEFAULT_WEIGHTS, "true",
         detector_backend="rtdetr", pointcloud_backend="euclidean_3d", use_remote_relay=True,
         running_nodes=set())
-    self.assertEqual([type(a).__name__ for a in actions_remote].count("Node"), 4)
+    self.assertEqual([type(a).__name__ for a in actions_remote].count("Node"), 5)
     node_params = {}
     for act in actions_remote:
       if type(act).__name__ != "Node":

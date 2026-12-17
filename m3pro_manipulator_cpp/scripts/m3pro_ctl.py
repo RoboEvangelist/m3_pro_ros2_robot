@@ -13,7 +13,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import math
+from pathlib import Path
 import sys
 import time
 from typing import Optional
@@ -38,6 +40,29 @@ WATCH_REFRESH_PERIOD_SEC = 0.25
 ONESHOT_SPIN_TIMEOUT_SEC = 0.05
 PUB_MATCH_TIMEOUT_SEC = 1.0
 POST_PUB_SPIN_SEC = 0.1
+DEFAULT_METRICS_JSON_PATH = "/tmp/m3pro_metrics.json"
+
+
+def format_metrics_summary(data: dict) -> str:
+  """Render human-readable mission completion, latency, entropy, and energy metrics."""
+  mc = data.get("mission_completion", {}); oc = mc.get("outcomes", {})
+  ga = data.get("grasp_attempts", {}); pt = data.get("planning_time_us", {})
+  en = data.get("entropy_bits", {}); ej = data.get("energy_joules", {})
+  return "\n".join([
+      "=== M3 Pro Mission Metrics ===",
+      f"Completion : {mc.get('picked', 0)}/{mc.get('targets_total', 0)} "
+      f"({100.0 * float(mc.get('rate', 0.0)):.1f}%) "
+      f"picked={oc.get('picked', 0)} skipped={oc.get('skipped', 0)} "
+      f"fault={oc.get('fault', 0)} estop={oc.get('estop', 0)}",
+      f"Attempts   : total={ga.get('total', 0)}, per_picked={ga.get('per_picked_object', 0.0)}, "
+      f"angle_retries={ga.get('angle_retries', 0)}, approach_retries={ga.get('approach_retries', 0)}",
+      f"Plan time  : detections={pt.get('detections', 0)}, mean={pt.get('mean', 0.0)} us, "
+      f"p95={pt.get('p95', 0.0)} us, max={pt.get('max', 0.0)} us",
+      f"Entropy    : outcome={en.get('outcome_shannon', 0.0)} bits, "
+      f"det_mean={en.get('detection_binary_mean', 0.0)} bits, spread={en.get('pose_spread_mm_mean', 0.0)} mm",
+      f"Energy     : total={ej.get('mission_total_j', 0.0)} J ({ej.get('mission_total_wh', 0.0)} Wh), "
+      f"per_attempt={ej.get('per_grasp_attempt_j', 0.0)} J, per_pick={ej.get('per_picked_object_j', 0.0)} J",
+  ])
 
 
 def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, float, float]:
@@ -61,6 +86,7 @@ class M3ProCliNode(Node):
     self.block_pose: Optional[PoseStamped] = None
     self.block_dist: Optional[float] = None
     self.grasp_status: Optional[str] = None
+    self.mission_metrics: Optional[str] = None
 
     self.create_subscription(JointState, "/joint_states", self._on_joints, DEFAULT_QOS_DEPTH)
     self.create_subscription(PoseStamped, "/m3pro/ee_pose", self._on_ee, DEFAULT_QOS_DEPTH)
@@ -69,6 +95,7 @@ class M3ProCliNode(Node):
     self.create_subscription(PoseStamped, "/m3pro/block_pose", self._on_block_pose, DEFAULT_QOS_DEPTH)
     self.create_subscription(Float64, "/m3pro/block_distance_m", self._on_block_dist, DEFAULT_QOS_DEPTH)
     self.create_subscription(String, "/m3pro/grasp_status", self._on_status, DEFAULT_QOS_DEPTH)
+    self.create_subscription(String, "/m3pro/mission_metrics", self._on_metrics, DEFAULT_QOS_DEPTH)
     self.prompt_pub = self.create_publisher(String, "/grasp_prompt", DEFAULT_QOS_DEPTH)
 
   def _on_joints(self, msg: JointState) -> None:
@@ -88,6 +115,9 @@ class M3ProCliNode(Node):
 
   def _on_status(self, msg: String) -> None:
     self.grasp_status = msg.data
+
+  def _on_metrics(self, msg: String) -> None:
+    self.mission_metrics = msg.data
 
   def render_status(self) -> str:
     lines = ["=== M3 Pro Manipulator Feedback ==="]
@@ -135,6 +165,15 @@ class M3ProCliNode(Node):
 
     if self.grasp_status is not None:
       lines.append(f"Grasp supervisor     : {self.grasp_status}")
+    if self.mission_metrics is not None:
+      try:
+        m = json.loads(self.mission_metrics)
+        lines.append(
+            f"Mission metrics      : picked={m['mission_completion']['picked']}/{m['mission_completion']['targets_total']}, "
+            f"attempts={m['grasp_attempts']['total']}, energy={m['energy_joules']['mission_total_j']} J"
+        )
+      except (ValueError, KeyError, TypeError):
+        pass
     return "\n".join(lines)
 
 
@@ -150,12 +189,35 @@ def main(argv: Optional[list[str]] = None) -> int:
   gr_p = sub.add_parser("grab", help="Publish a grasp prompt on /grasp_prompt.")
   gr_p.add_argument("query", nargs="+", help="Target description, e.g. 'green block' or 'any'.")
 
+  mt_p = sub.add_parser("metrics", help="Display single-JSON mission & grasp metrics.")
+  mt_p.add_argument("--path", default=DEFAULT_METRICS_JSON_PATH, help="Metrics JSON file path.")
+  mt_p.add_argument("--json", action="store_true", dest="raw_json", help="Print raw JSON output.")
+  mt_p.add_argument("--timeout", type=float, default=DEFAULT_STATUS_TIMEOUT_SEC, help="ROS fallback timeout (seconds).")
+
   sub.add_parser("abort", help="Immediately abort grasp and zero /cmd_vel.")
   args = parser.parse_args(argv)
+
+  if args.cmd == "metrics" and Path(args.path).is_file():
+    try:
+      data = json.loads(Path(args.path).read_text(encoding="utf-8"))
+      print(json.dumps(data, indent=2) if args.raw_json else format_metrics_summary(data))
+      return 0
+    except (OSError, ValueError):
+      pass
 
   rclpy.init()
   node = M3ProCliNode()
   try:
+    if args.cmd == "metrics":
+      deadline = time.monotonic() + args.timeout
+      while rclpy.ok() and time.monotonic() < deadline and node.mission_metrics is None:
+        rclpy.spin_once(node, timeout_sec=ONESHOT_SPIN_TIMEOUT_SEC)
+      if node.mission_metrics is None:
+        print(f"No metrics available at {args.path} or /m3pro/mission_metrics.")
+        return 1
+      data = json.loads(node.mission_metrics)
+      print(json.dumps(data, indent=2) if args.raw_json else format_metrics_summary(data))
+      return 0
     if args.cmd == "status":
       deadline = time.monotonic() + args.timeout
       if args.watch:

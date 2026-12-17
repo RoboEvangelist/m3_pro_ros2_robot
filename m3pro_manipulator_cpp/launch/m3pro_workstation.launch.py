@@ -78,6 +78,10 @@ def select_nodes_to_launch(
        lambda: Node(package="m3pro_manipulator_cpp", executable="block_grasp_node",
                     name="m3pro_block_grasp_node", output="screen",
                     parameters=[ros_params_file, grasp_params])),
+      (("/m3pro_metrics_logger",), "m3pro_metrics_logger",
+       lambda: Node(package="m3pro_manipulator_cpp", executable="m3pro_metrics_logger.py",
+                    name="m3pro_metrics_logger", output="screen",
+                    parameters=[ros_params_file])),
   ]
   actions: list = []
   for match_names, node_name, make_node in candidates:

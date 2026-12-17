@@ -121,22 +121,23 @@ class TestM3ProCtl(unittest.TestCase):
     all_new = m3pro_launch.select_nodes_to_launch(str(PKG_ROOT), "true", "any", running_nodes=set())
     nodes_all = [a for a in all_new if isinstance(a, Node)]
     self.assertEqual([n._Node__node_name for n in nodes_all], [
-        "m3pro_robot_state_publisher", "m3pro_arm_feedback_node", "m3pro_block_grasp_node"])
+        "m3pro_robot_state_publisher", "m3pro_arm_feedback_node", "m3pro_block_grasp_node",
+        "m3pro_metrics_logger"])
 
     partial = m3pro_launch.select_nodes_to_launch(
         str(PKG_ROOT), "true", "any",
         running_nodes={"/robot_state_publisher", "/m3pro_arm_feedback_node"})
     nodes_part = [a for a in partial if isinstance(a, Node)]
     logs_part = [a for a in partial if isinstance(a, LogInfo)]
-    self.assertEqual([n._Node__node_name for n in nodes_part], ["m3pro_block_grasp_node"])
+    self.assertEqual([n._Node__node_name for n in nodes_part], ["m3pro_block_grasp_node", "m3pro_metrics_logger"])
     self.assertEqual(len(logs_part), 2)
 
     all_busy = m3pro_launch.select_nodes_to_launch(
         str(PKG_ROOT), "true", "any",
         running_nodes={"/m3pro_robot_state_publisher", "/m3pro_arm_feedback_node",
-                       "/m3pro_block_grasp_node"})
+                       "/m3pro_block_grasp_node", "/m3pro_metrics_logger"})
     self.assertEqual([a for a in all_busy if isinstance(a, Node)], [])
-    self.assertEqual(len([a for a in all_busy if isinstance(a, LogInfo)]), 3)
+    self.assertEqual(len([a for a in all_busy if isinstance(a, LogInfo)]), 4)
 
   def test_arm_msgs_python_type_support(self) -> None:
     msg = ArmJoints(joint1=90, joint2=130, joint3=0, joint4=5, joint5=90, joint6=30, time=1500)
@@ -210,10 +211,20 @@ class TestM3ProCtl(unittest.TestCase):
     self.assertTrue({"dry_run", "target_color"}.issubset(decl_names))
     nodes = [a for a in m3pro_launch.select_nodes_to_launch(
         str(PKG_ROOT), "true", "blue", running_nodes=set()) if isinstance(a, Node)]
-    self.assertEqual(len(nodes), 3)
+    self.assertEqual(len(nodes), 4)
     for fname in ("M3Pro.urdf", "offset_value.yaml", "manipulator_config.yaml", "ros_params.yaml"):
       fpath = PKG_ROOT / "config" / fname
       self.assertTrue(fpath.is_file() and fpath.stat().st_size > 0, msg=f"Missing {fpath}")
+
+  def test_metrics_cli_reads_json_or_misses_cleanly(self) -> None:
+    if rclpy.ok(): rclpy.shutdown()
+    with tempfile.TemporaryDirectory() as tmpd:
+      jp = Path(tmpd) / "m3pro_metrics.json"
+      self.assertEqual(m3pro_ctl.main(["metrics", "--path", str(jp), "--timeout", "0.05"]), 1)
+      jp.write_text('{"mission_completion":{"picked":2,"targets_total":3,"rate":0.6667,"outcomes":{"picked":2,"skipped":1,"fault":0,"estop":0}},"grasp_attempts":{"total":3,"per_picked_object":1.5,"angle_retries":1,"approach_retries":0},"planning_time_us":{"detections":5,"mean":120.0,"p95":150.0,"max":160.0},"entropy_bits":{"outcome_shannon":0.918,"detection_binary_mean":0.2,"pose_spread_mm_mean":1.8},"energy_joules":{"mission_total_j":450.0,"mission_total_wh":0.125,"per_grasp_attempt_j":150.0,"per_picked_object_j":225.0}}', encoding="utf-8")
+      self.assertEqual(m3pro_ctl.main(["metrics", "--path", str(jp)]), 0)
+      self.assertEqual(m3pro_ctl.main(["metrics", "--path", str(jp), "--json"]), 0)
+    if not rclpy.ok(): rclpy.init()
 
   def test_cli_live_status_roundtrip_and_prompt_delivery(self) -> None:
     with tempfile.NamedTemporaryFile(delete=False) as tf:
