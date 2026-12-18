@@ -23,6 +23,12 @@ DEFAULT_MAX_ROI_FRAC = 0.5
 DEFAULT_ROI_STALE_SEC = 0.75
 _NEAR_CAP_NUM = 3
 _NEAR_CAP_DEN = 4
+_PLANE_STRIDE = 16
+_MIN_PLANE_PTS = 24
+_PLANE_INLIER_M = 0.025
+_FG_CLEARANCE_M = 0.007
+_FG_BUDGET_NUM = 4
+_FG_BUDGET_DEN = 5
 MIN_POINT_STEP_BYTES = 12
 MIN_CAP_POINTS = 64
 MIN_ROI_CAP_POINTS = 16
@@ -42,6 +48,26 @@ def _cap_rows(arr: np.ndarray, cap: int) -> np.ndarray:
   return arr[np.linspace(0, arr.shape[0] - 1, num=cap, dtype=np.intp)]
 
 
+def _prioritize_above_floor(
+    valid_rows: np.ndarray, x_off: int, y_off: int, z_off: int, cap: int,
+) -> np.ndarray:
+  if cap <= 0 or valid_rows.shape[0] <= cap:
+    return _cap_rows(valid_rows, cap)
+  x, y, z = _read_f32_col(valid_rows, x_off), _read_f32_col(valid_rows, y_off), _read_f32_col(valid_rows, z_off)
+  sx, sy, sz = x[::_PLANE_STRIDE], y[::_PLANE_STRIDE], z[::_PLANE_STRIDE]
+  if sx.size < _MIN_PLANE_PTS:
+    return _cap_rows(valid_rows, cap)
+  coef, *_ = np.linalg.lstsq(np.column_stack((sx, sz, np.ones_like(sx))), sy, rcond=None)
+  inl = np.abs((coef[0] * sx + coef[1] * sz + coef[2]) - sy) < _PLANE_INLIER_M
+  if int(np.count_nonzero(inl)) >= _MIN_PLANE_PTS:
+    coef, *_ = np.linalg.lstsq(np.column_stack((sx[inl], sz[inl], np.ones(int(np.count_nonzero(inl))))), sy[inl], rcond=None)
+  h_cam = (coef[0] * x + coef[1] * z + coef[2]) - y
+  fg_mask = h_cam > _FG_CLEARANCE_M
+  fg_kept = _cap_rows(valid_rows[fg_mask], (cap * _FG_BUDGET_NUM) // _FG_BUDGET_DEN)
+  bg_kept = _cap_rows(valid_rows[~fg_mask], max(0, cap - int(fg_kept.shape[0])))
+  return np.concatenate((fg_kept, bg_kept), axis=0)
+
+
 def _decimate_no_roi(
     rows: np.ndarray, x_off: int, y_off: int, z_off: int, step: int,
     min_z: float, near_z_lim: float, max_z: float, max_abs_x: float, cap: int,
@@ -50,7 +76,7 @@ def _decimate_no_roi(
   nx, ny, nz = _read_f32_col(near_sub, x_off), _read_f32_col(near_sub, y_off), _read_f32_col(near_sub, z_off)
   near_mask = (np.isfinite(nx) & np.isfinite(ny) & np.isfinite(nz) &
                (nz >= min_z) & (nz <= near_z_lim) & (np.abs(nx) <= max_abs_x))
-  near_kept = _cap_rows(near_sub[near_mask], (cap * _NEAR_CAP_NUM) // _NEAR_CAP_DEN)
+  near_kept = _prioritize_above_floor(near_sub[near_mask], x_off, y_off, z_off, (cap * _NEAR_CAP_NUM) // _NEAR_CAP_DEN)
   sub = rows[::step]
   x, y, z = _read_f32_col(sub, x_off), _read_f32_col(sub, y_off), _read_f32_col(sub, z_off)
   far_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &

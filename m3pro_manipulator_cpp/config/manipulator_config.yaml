@@ -144,7 +144,7 @@ pointcloud:
   enabled: true
   sample_stride: 2
   min_cluster_points: 8
-  grid_cell_size_m: 0.012
+  grid_cell_size_m: 0.016
   cluster_radius_m: 0.028
   min_x_base_m: 0.10
   max_x_base_m: 0.86

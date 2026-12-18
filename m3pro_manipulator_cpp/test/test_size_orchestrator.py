@@ -19,6 +19,7 @@ from rclpy.parameter import Parameter
 from std_msgs.msg import String
 PKG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_ROOT / "scripts"))
+import m3pro_cloud_relay as CR
 import m3pro_detector_adapters as DA
 import m3pro_metrics_logger as ML
 import m3pro_size_orchestrator as SO
@@ -180,6 +181,17 @@ class TestSizeScheduler(unittest.TestCase):
     self.assertEqual(snap["mission_completion"]["outcomes"]["skipped"], 2)
     for ctrl in ("orchestrate", "survey", "pick_xy:0.32,-0.04", "place_xy:0.145,0.165,0.032"):
       self.assertEqual(DA.normalize_target_classes(ctrl), [])
+
+  def test_cloud_relay_prioritizes_above_floor_objects(self) -> None:
+    import numpy as np
+    pts = np.zeros((4120, 4), dtype="<f4")
+    xx, zz = np.meshgrid(np.linspace(-0.20, 0.20, 80, dtype=np.float32), np.linspace(0.25, 0.60, 50, dtype=np.float32))
+    pts[:4000, 0], pts[:4000, 1], pts[:4000, 2] = xx.ravel(), 0.20, zz.ravel()
+    pts[4000:, 0], pts[4000:, 1], pts[4000:, 2] = np.linspace(-0.04, 0.04, 120, dtype=np.float32), 0.16, 0.45
+    out_b, n_out = CR.decimate_pointcloud_bytes(pts.tobytes(), 16, 0, 4, 8, stride=3, max_points=400)
+    arr = np.frombuffer(out_b, dtype="<f4").reshape((n_out, 4))
+    self.assertGreaterEqual(int(np.count_nonzero(arr[:, 1] < 0.18)), 30)
+    self.assertGreater(int(np.count_nonzero(arr[:, 1] >= 0.19)), 10)
 
 if __name__ == "__main__":
   unittest.main()
