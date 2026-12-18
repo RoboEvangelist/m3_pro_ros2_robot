@@ -41,6 +41,7 @@ BlockGraspNode::BlockGraspNode(
   constexpr int64_t kDefaultDiagQosDepth = 5;
 
   const bool dry_run = declare_parameter<bool>("dry_run", true);
+  allow_corner_autostart_ = declare_parameter<bool>("allow_corner_autostart", true);
   const bool enable_image_sub = declare_parameter<bool>("enable_image_subscription", true);
   const std::string det_backend_ovr = decl_str("detector_2d_cpp_backend", "");
   const std::string pc_backend_ovr = decl_str("pointcloud_backend", "");
@@ -118,6 +119,8 @@ BlockGraspNode::BlockGraspNode(
   block_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/m3pro/block_pose", qos_depth);
   block_dist_pub_ = create_publisher<std_msgs::msg::Float64>("/m3pro/block_distance_m", qos_depth);
   status_pub_ = create_publisher<std_msgs::msg::String>("/m3pro/grasp_status", qos_depth);
+  scene_clusters_pub_ = create_publisher<std_msgs::msg::String>(
+      decl_str("scene_clusters_topic", "/m3pro/scene_clusters"), qos_depth);
   diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", diag_qos_depth);
 
   const CommandSinkConfig sink_cfg{
@@ -260,10 +263,15 @@ void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
   if (m3pro::core::contains_ascii_icase(msg.data, "abort") ||
       m3pro::core::contains_ascii_icase(msg.data, "stop") ||
       m3pro::core::contains_ascii_icase(msg.data, "cancel")) {
+    has_target_xy_hint_ = false;
     supervisor_->abort(t_now);
     cmd_sink_->set_estop_latched(true);
     return;
   }
+  if (handle_orchestration_prompt(msg.data, t_now)) {
+    return;
+  }
+  has_target_xy_hint_ = false;
   cmd_sink_->set_estop_latched(false);
   if (m3pro::core::contains_ascii_icase(msg.data, "put down") ||
       m3pro::core::contains_ascii_icase(msg.data, "place")) {
@@ -276,7 +284,7 @@ void BlockGraspNode::on_prompt(const std_msgs::msg::String& msg) {
 
 void BlockGraspNode::on_corner_xy(const std_msgs::msg::Int16MultiArray& msg) {
   constexpr std::size_t kCornerArrayMinLen = 4;
-  if (msg.data.size() < kCornerArrayMinLen) {
+  if (!allow_corner_autostart_ || orchestrated_mode_ || msg.data.size() < kCornerArrayMinLen) {
     return;
   }
   const uint64_t t_now = steady_now_ns();

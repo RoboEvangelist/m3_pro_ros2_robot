@@ -62,6 +62,7 @@ add_library(m3pro_ros_nodes STATIC
   src/ros/ros_command_sink.cpp
   src/ros/block_grasp_node.cpp
   src/ros/block_grasp_callbacks.cpp
+  src/ros/block_grasp_scene.cpp
   src/ros/block_grasp_diagnostics.cpp
 )
 set_target_properties(m3pro_ros_nodes PROPERTIES POSITION_INDEPENDENT_CODE ON)

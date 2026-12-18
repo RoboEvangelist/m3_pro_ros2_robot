@@ -84,8 +84,8 @@ bool BlockGraspNode::select_best_cluster(
       continue;
     }
     const double min_dim = (c.length_m > 0.0) ? std::min(c.width_m, c.length_m) : c.width_m;
-    const double free_score =
-        std::hypot(c.centroid_base.x() - cal.workspace.sweet_spot_x_m, c.centroid_base.y());
+    double free_score = 0.0;
+    if (!matches_target_hint(c, track_active, free_score)) { continue; }
     if (min_dim > cal.gripper.max_graspable_width_m) {
       const double jump_m = (c.centroid_base - last_tracked_meas_.centroid_base).norm();
       const double w_score = track_active ? jump_m : free_score;
@@ -161,9 +161,13 @@ void BlockGraspNode::on_pointcloud(
       latest_meas_ = chosen;
       last_tracked_meas_ = chosen;
       last_det_from_pc_ = true;
+      if (has_target_xy_hint_ && supervisor_->state() != m3pro::core::GraspSupervisorState::kIdle) {
+        target_xy_hint_ = chosen.centroid_base.head<2>();
+      }
       publish_block_measurement(latest_meas_);
     }
   }
+  publish_scene_clusters(pc_clusters_);
   metrics_->frames_processed.fetch_add(1, std::memory_order_relaxed);
   metrics_->record_frame_latency(steady_now_ns() - t_start);
 }
@@ -323,6 +327,7 @@ void BlockGraspNode::on_control_tick() {
         supervisor_->state() == m3pro::core::GraspSupervisorState::kAbandoned ||
         supervisor_->state() == m3pro::core::GraspSupervisorState::kIdle) {
       has_external_bbox_ = false;
+      has_target_xy_hint_ = false;
       last_tracked_meas_.valid = false;
     }
   }

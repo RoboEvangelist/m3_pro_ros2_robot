@@ -68,6 +68,11 @@ class BlockGraspNode final : public rclcpp::Node {
       const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands,
       uint64_t now_ns,
       m3pro::core::BlockMeasurement3D& out) const noexcept;
+  bool matches_target_hint(
+      const m3pro::core::BlockMeasurement3D& c, bool track_active, double& score_out) const noexcept;
+  bool handle_orchestration_prompt(const std::string& data, uint64_t now_ns) noexcept;
+  void publish_scene_clusters(
+      const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands) noexcept;
   void on_pointcloud(const sensor_msgs::msg::PointCloud2::SharedPtr& msg, bool is_primary);
   void on_color_image(const sensor_msgs::msg::Image& msg);
   void publish_block_measurement(const m3pro::core::BlockMeasurement3D& m);
@@ -100,9 +105,13 @@ class BlockGraspNode final : public rclcpp::Node {
   uint64_t last_pub_plan_seq_{0};
   bool enforce_single_owner_{true};
   bool has_external_bbox_{false};
+  bool allow_corner_autostart_{true};
+  bool orchestrated_mode_{false};
+  bool has_target_xy_hint_{false};
   bool has_fast_rail_{false};
   bool used_battery_fallback_{false};
   bool last_det_from_pc_{false};
+  Eigen::Vector2d target_xy_hint_{Eigen::Vector2d::Zero()};
   std::string arm6_topic_{};
   std::string cmd_vel_topic_{};
   double latest_soc_a_{0.0};
@@ -117,12 +126,14 @@ class BlockGraspNode final : public rclcpp::Node {
   geometry_msgs::msg::PoseStamped block_pose_msg_{};
   std_msgs::msg::Float64 dist_msg_{};
   std_msgs::msg::String status_msg_{};
+  std_msgs::msg::String scene_clusters_msg_{};
 
   rclcpp::Publisher<arm_msgs::msg::ArmJoints>::SharedPtr arm6_pub_{};
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_{};
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr block_pose_pub_{};
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr block_dist_pub_{};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_{};
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr scene_clusters_pub_{};
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_{};
 
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr color_info_sub_{};
