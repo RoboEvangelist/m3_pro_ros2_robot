@@ -13,7 +13,7 @@ bool GraspSupervisor::collect_consistent_sample(
     return false;
   }
   last_sample_stamp_ns_ = meas->stamp_ns;
-  for (std::size_t i = 0; i < sample_buf_.size(); ++i) {
+  for (std::size_t i = 0; i < sample_buf_.size(); ++i) {  // Reset buffer on spatial jitter jump.
     if ((sample_buf_[i].centroid_base - meas->centroid_base).norm() > cfg_.sample_spread_tol_m) {
       sample_buf_.clear();
       break;
@@ -41,7 +41,7 @@ bool GraspSupervisor::collect_consistent_sample(
   avg_out.centroid_base = c_base * inv_n; avg_out.centroid_cam = c_cam * inv_n;
   avg_out.euclidean_distance_m = avg_out.centroid_cam.norm();
   avg_out.horizontal_range_m = std::hypot(avg_out.centroid_base.x(), avg_out.centroid_base.y());
-  avg_out.yaw_base_rad = wrap_angle_half_pi(0.5 * std::atan2(sin2, cos2));
+  avg_out.yaw_base_rad = wrap_angle_half_pi(0.5 * std::atan2(sin2, cos2));  // Project circular mean yaw.
   avg_out.length_m = len * inv_n; avg_out.width_m = wid * inv_n;
   avg_out.height_m = hgt * inv_n; avg_out.top_z_base_m = top_z * inv_n;
   double spread_sum = 0.0;
@@ -63,7 +63,7 @@ bool GraspSupervisor::try_lock_and_plan(
   if (metrics_ != nullptr) metrics_->ik_queries.fetch_add(1, std::memory_order_relaxed);
   double cand_close = kin_->calibration().gripper.close_deg;
   StatusCode plan_status = StatusCode::kOk;
-  reachable_out = ik_solver_->plan_safe_grasp_for_shape(
+  reachable_out = ik_solver_->plan_safe_grasp_for_shape(  // Reject oversize or solve wrist-roll IK.
       arm_snapshot.kin_deg, locked_target_.centroid_base, locked_target_.yaw_base_rad,
       locked_target_.length_m, locked_target_.width_m, kin_->calibration().gripper.open_deg, 0U,
       pregrasp_ik_, grasp_ik_, effective_grasp_width_m_, cand_close, active_angle_idx_, plan_status);
@@ -111,7 +111,7 @@ Twist2D GraspSupervisor::compute_approach_twist(
   // Clamp dt across tick jitter so acceleration slew limits stay bounded and predictable.
   const double clamped_dt = std::clamp(dt_s, kMinControlDtS, kMaxControlDtS);
   const double max_dv = bp.max_accel_linear_mps2 * clamped_dt;
-  const double max_dw = bp.max_accel_angular_rps2 * clamped_dt;
+  const double max_dw = bp.max_accel_angular_rps2 * clamped_dt;  // Trapezoidal velocity slew clamp.
   return Twist2D{
       last_twist_.vx + std::clamp(des_vx - last_twist_.vx, -max_dv, max_dv),
       last_twist_.vy + std::clamp(des_vy - last_twist_.vy, -max_dv, max_dv),
@@ -123,7 +123,7 @@ void GraspSupervisor::tick_acquire_target(
     const uint64_t now_ns, const uint64_t state_elapsed_ms, const double dt_s,
     const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* latest_measurement) noexcept {
-  // Initial lock and post-settle detection allow 3x the tracking-lost window before failing.
+  // Initial lock and post-settle detection allow 3x/2x tracking-lost windows before failing.
   constexpr int64_t kAcquireLostTimeoutMult = 3;
   constexpr int64_t kPostPitchTimeoutMult = 2;
   constexpr int16_t kMaxObservePitchMoveMs = 1000;
@@ -288,7 +288,7 @@ void GraspSupervisor::restore_init_if_observing() noexcept {
     return;
   }
   const auto& cal = kin_->calibration();
-  const bool safe =
+  const bool safe =  // Only restore if linear joint sweep stays collision-free.
       (guard_ == nullptr) ||
       guard_->check_trajectory(
           *kin_, cal.arm.approach_observe_kin_deg, cal.gripper.open_deg,
@@ -319,7 +319,7 @@ void GraspSupervisor::tick_release_abandon(
   step_arm_phase(now_ns, state_elapsed_ms, arm_snapshot, calib.arm.init_kin_deg,
                  calib.gripper.open_deg, calib.arm.move_time_ms,
                  StageId::kReturnHome, GraspSupervisorState::kAbandoned);
-  if (state_ == GraspSupervisorState::kAbandoned) {
+  if (state_ == GraspSupervisorState::kAbandoned) {  // On stall, retry alternate orthogonal wrist roll.
     StatusCode retry_st = StatusCode::kOk;
     const auto t_retry0 = std::chrono::steady_clock::now();
     if (last_error_ == StatusCode::kStallAbandon &&

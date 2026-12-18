@@ -4,12 +4,14 @@
 
 namespace m3pro::core {
 
+/// Reset lift overload debounce counters and latch abandon release posture on safety entry.
 void GraspSupervisor::on_enter_safety_guard_state(const GraspSupervisorState next) noexcept {
   lift_overload_count_ = 0; last_guard_token_ = 0;
   if (next == GraspSupervisorState::kLowerAbandon || next == GraspSupervisorState::kReleaseAbandon)
     release_pose_kin_deg_ = grasp_ik_.kin_deg;
 }
 
+/// Abandon target with kHumanPartVeto when human guard is active and target looks human.
 bool GraspSupervisor::veto_human_locked_target(const uint64_t now_ns) noexcept {
   if (kin_ == nullptr || !kin_->calibration().pointcloud.human_guard_enabled || !locked_target_.human_part_suspected) return false;
   if (metrics_ != nullptr) metrics_->safety_rejections.fetch_add(1, std::memory_order_relaxed);
@@ -18,6 +20,7 @@ bool GraspSupervisor::veto_human_locked_target(const uint64_t now_ns) noexcept {
   abandon(StatusCode::kHumanPartVeto, now_ns); return true;
 }
 
+/// Halt base motion and release jaws in place (or abandon pre-grasp) on external human veto.
 void GraspSupervisor::on_external_human_veto(
     const uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot) noexcept {
   if (kin_ == nullptr || !kin_->initialized()) return;
@@ -34,12 +37,14 @@ void GraspSupervisor::on_external_human_veto(
   enter_state(GraspSupervisorState::kReleaseAbandon, now_ns); release_pose_kin_deg_ = arm_snapshot.kin_deg;
 }
 
+/// Check active payload overload, close-range target drift, and lifted hold human-tug guards.
 bool GraspSupervisor::check_active_safety_guards(
     const uint64_t now_ns, const uint64_t elapsed_ms, const ArmConfigurationSnapshot& arm_snapshot,
     const BlockMeasurement3D* const latest_measurement) noexcept {
   const CalibrationConfig& calib = kin_->calibration();
   const CompliantGripperParams& cg = calib.compliant_gripper;
   const PointCloudParams& pc = calib.pointcloud;
+  // Detect excessive lift load via compensated rail-current samples or persistent joint lag.
   if (state_ == GraspSupervisorState::kLift && arm_command_sent_) {
     double raw_a = 0.0; uint64_t tok = 0; bool fresh = false;
     const double load_a = compliant_gripper_.live_load_amps(now_ns, cg, raw_a, tok, fresh);
@@ -59,6 +64,7 @@ bool GraspSupervisor::check_active_safety_guards(
     }
   }
   if (!pc.human_guard_enabled) return false;
+  // Veto and open jaws if target shifts unexpectedly during close or flags human skin/border.
   if ((state_ == GraspSupervisorState::kMovePregrasp || state_ == GraspSupervisorState::kDescendGrasp ||
        state_ == GraspSupervisorState::kCloseGripper) && latest_measurement != nullptr && latest_measurement->valid &&
       locked_target_.valid && latest_measurement->stamp_ns >= state_enter_ns_) {
@@ -69,6 +75,7 @@ bool GraspSupervisor::check_active_safety_guards(
       on_external_human_veto(now_ns, arm_snapshot); return true;
     }
   }
+  // Monitor shared-rail current spikes while holding lifted objects to detect human tugging.
   if (state_ == GraspSupervisorState::kHoldLifted || (state_ == GraspSupervisorState::kSucceeded && holding_elevated_)) {
     double raw_a = 0.0; uint64_t tok = 0; bool fresh = false;
     const double load_a = compliant_gripper_.live_load_amps(now_ns, cg, raw_a, tok, fresh);

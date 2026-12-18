@@ -35,6 +35,7 @@ void CompliantGripperController::on_rail_power(
   }
   constexpr double kPreRefVAlpha = 0.30;
   const double clean_soc = (std::isfinite(soc_current_a) && soc_current_a > 0.0) ? soc_current_a : 0.0;
+  // Add resistive voltage drop R_rail * I_soc to isolate servo rail sag from compute bursts.
   const double v_comp = rail_voltage_v + p.rail_internal_resistance_ohm * clean_soc;
   const uint64_t stale_ns = static_cast<uint64_t>(std::max<int64_t>(1, p.telemetry_stale_ms)) * kMsToNs;
   if (!has_rail_ref_ && last_rail_ns_ > 0 && now_ns >= last_rail_ns_ && (now_ns - last_rail_ns_) <= stale_ns) {
@@ -43,6 +44,7 @@ void CompliantGripperController::on_rail_power(
     latest_comp_v_ = v_comp;
   }
   if (has_rail_ref_) {
+    // Convert SoC-compensated voltage droop relative to latched pre-contact voltage into Amps.
     const double inst_a = std::max(0.0, (rail_ref_v_ - v_comp) / p.rail_internal_resistance_ohm);
     sag_raw_a_ = inst_a;
     if (!has_sag_ema_ || now_ns < last_rail_ns_ || (now_ns - last_rail_ns_) > stale_ns) {
@@ -134,6 +136,7 @@ void CompliantGripperController::begin(
     const double fallback_close_deg, const uint64_t now_ns) noexcept {
   const CalibrationConfig& cal = kin.calibration();
   const CompliantGripperParams& p = cal.compliant_gripper;
+  // Compute fast pre-contact clearance angle and virtual-spring overload limit around target.
   fallback_deg_ = std::clamp(fallback_close_deg, cal.gripper.open_deg, cal.gripper.max_deg);
   contact_deg_ = kin.width_to_contact_deg(measured_width_m);
   pre_close_deg_ = std::clamp(contact_deg_ - p.pre_contact_clearance_deg, cal.gripper.open_deg, fallback_deg_);
@@ -239,6 +242,7 @@ GripStepAction CompliantGripperController::step(
           return apply_relief_stop(now_ns, p, p.hold_relief_deg, GripCloseStopReason::kSpringCap,
                                    target_grip_deg_out, move_time_ms_out);
         }
+        // Proportional admittance step shrinks smoothly as EMA current nears target_grip_current_a.
         const double ratio = fresh ? std::clamp(load_a / p.target_grip_current_a, 0.0, 1.0) : 0.0;
         const double d_deg = p.min_step_deg + (1.0 - ratio) * (p.nominal_step_deg - p.min_step_deg);
         current_deg_ = std::min(max_target_deg_, current_deg_ + d_deg);

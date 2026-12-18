@@ -15,6 +15,7 @@ constexpr uint64_t compute_move_ns(
   if (delta_deg <= kDeadbandDeltaDeg) {
     return 0ULL;
   }
+  // Hardware move finishes at the slower of commanded duration or physical slew rate limit.
   const double cmd_ms = std::max(kMinCmdDurationMs, static_cast<double>(cmd_time_ms));
   return static_cast<uint64_t>(std::max(cmd_ms, (delta_deg / slew_deg_s) * kSecToMs) *
                                static_cast<double>(kMsToNs));
@@ -108,6 +109,7 @@ void ArmStateEstimator::on_arm6_wire_command(
   JointArray5 cur_kin{}, vel{};
   double cur_grip = start_gripper_deg_;
   bool arm_m = false, grip_m = false;
+  // Re-anchor slew starting point from current continuous state so back-to-back commands stay C0.
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
   const JointArray5 next_kin = wire_to_kin_deg(wire);
@@ -136,6 +138,7 @@ void ArmStateEstimator::on_single_servo_wire_command(
   JointArray5 cur_kin{}, vel{};
   double cur_grip = start_gripper_deg_;
   bool arm_m = false, grip_m = false;
+  // Re-anchor slew starting point from current continuous state so back-to-back commands stay C0.
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
   const double slew = kin_->calibration().arm.max_slew_deg_per_sec;
@@ -178,6 +181,7 @@ bool ArmStateEstimator::snapshot(const uint64_t now_ns, ArmConfigurationSnapshot
   JointArray5 cur_kin{}, vel{};
   double cur_grip = kDefaultGripperOpenWireDeg;
   bool arm_m = false, grip_m = false;
+  // Re-anchor slew starting point from current continuous state so back-to-back commands stay C0.
   advance_internal(now_ns, cur_kin, cur_grip, vel, arm_m, grip_m);
 
   const JointArray5 urdf_rad = kin_deg_to_urdf_rad(cur_kin);

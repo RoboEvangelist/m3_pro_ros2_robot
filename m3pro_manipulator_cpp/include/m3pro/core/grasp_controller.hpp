@@ -17,18 +17,21 @@
 
 namespace m3pro::core {
 
+/// Command sink port publishing wire-format 6-servo frames.
 class IArmCommandSink {
  public:
   virtual ~IArmCommandSink() = default;
   virtual void send_arm6_wire(const ServoWireCommand& cmd) noexcept = 0;
 };
 
+/// Command sink port publishing base_link planar velocity twists.
 class IBaseCommandSink {
  public:
   virtual ~IBaseCommandSink() = default;
   virtual void send_cmd_vel(const Twist2D& twist) noexcept = 0;
 };
 
+/// Finite states driving visual target lock, approach, compliant grip, lift, and placement.
 enum class GraspSupervisorState : uint8_t {
   kIdle = 0,
   kAcquireTarget,
@@ -52,6 +55,7 @@ enum class GraspSupervisorState : uint8_t {
   kFailed,
 };
 
+/// Convert a GraspSupervisorState enum value to its uppercase diagnostic string.
 constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexcept {
   switch (st) {
     case GraspSupervisorState::kIdle:
@@ -98,6 +102,7 @@ constexpr std::string_view grasp_state_name(const GraspSupervisorState st) noexc
   return "UNKNOWN";
 }
 
+/// Map terminal supervisor state and error code to high-level orchestrator outcome.
 constexpr std::string_view grasp_outcome_name(
     const GraspSupervisorState st, const StatusCode err) noexcept {
   if (st == GraspSupervisorState::kSucceeded) return "PICKED";
@@ -108,6 +113,7 @@ constexpr std::string_view grasp_outcome_name(
   return (st == GraspSupervisorState::kIdle) ? "IDLE" : "ACTIVE";
 }
 
+/// Return true when perception and cluster tracking callbacks should search for targets.
 constexpr bool grasp_state_uses_target_search(const GraspSupervisorState st) noexcept {
   return st == GraspSupervisorState::kIdle || st == GraspSupervisorState::kAcquireTarget ||
          st == GraspSupervisorState::kApproachBase || st == GraspSupervisorState::kSettleRemeasure ||
@@ -115,24 +121,26 @@ constexpr bool grasp_state_uses_target_search(const GraspSupervisorState st) noe
          st == GraspSupervisorState::kFailed;
 }
 
-inline constexpr std::size_t kMaxTargetCooldowns = 8U;
+inline constexpr std::size_t kMaxTargetCooldowns = 8U;  // Ring capacity for abandoned targets.
 
+/// Spatial exclusion entry suppressing re-picks of recently abandoned coordinates.
 struct TargetCooldownEntry {
-  Eigen::Vector3d pos_base{Eigen::Vector3d::Zero()};
-  uint64_t expire_ns{0};
-  StatusCode reason{StatusCode::kOk};
+  Eigen::Vector3d pos_base{Eigen::Vector3d::Zero()};  // Abandoned centroid in base_link (m).
+  uint64_t expire_ns{0};                              // Monotonic expiry timestamp (ns).
+  StatusCode reason{StatusCode::kOk};                 // Failure code causing cooldown.
   bool active{false};
 };
 
+/// Runtime supervisor timing, consensus, and retry parameters derived from YAML.
 struct GraspSupervisorConfig {
-  bool dry_run{true};
-  uint32_t required_consistent_samples{3};
-  double sample_spread_tol_m{0.025};
-  int64_t settle_hold_ms{400};
-  int64_t arm_step_timeout_ms{6000};
-  int max_approach_retries{2};
-  int max_grasp_angle_retries{1};
-  int64_t min_arm_motion_observe_ms{100};
+  bool dry_run{true};                         // True suppresses all physical arm/base actuation.
+  uint32_t required_consistent_samples{3};    // 3D cluster consensus count before locking IK.
+  double sample_spread_tol_m{0.025};          // Max centroid spread across samples (m).
+  int64_t settle_hold_ms{400};                // Post-approach dwell time (ms).
+  int64_t arm_step_timeout_ms{6000};          // Per-phase arm settle timeout (ms).
+  int max_approach_retries{2};                // Re-approach attempts on unreachable settle IK.
+  int max_grasp_angle_retries{1};             // Orthogonal wrist-roll retries after stall.
+  int64_t min_arm_motion_observe_ms{100};     // Min wait after dispatch before settle check (ms).
 
   static constexpr GraspSupervisorConfig from_supervisor_params(
       const SupervisorParams& p, const bool is_dry_run) noexcept {
@@ -149,10 +157,12 @@ struct GraspSupervisorConfig {
   }
 };
 
+/// Zero-allocation finite-state supervisor orchestrating target lock, approach, grip, and place.
 class GraspSupervisor {
  public:
   GraspSupervisor() = default;
 
+  /// Wire kinematic, collision, actuation, trace, and metric dependencies into the supervisor.
   void init(
       std::shared_ptr<const M3ProKinematics> kinematics,
       std::shared_ptr<const GraspIkSolver> ik_solver,
@@ -163,15 +173,23 @@ class GraspSupervisor {
       std::shared_ptr<PipelineMetrics> metrics,
       const GraspSupervisorConfig& cfg) noexcept;
 
+  /// Start a new grasp mission targeting target_color (or kAny for any valid block).
   void start_grasp(const ColorId target_color, const uint64_t now_ns) noexcept;
+  /// Start placement of a held object using YAML default place_target_base_m coordinates.
   bool start_place_only(const uint64_t now_ns) noexcept;
+  /// Start placement of a held object at explicit base_link coordinates [x, y, z] (m).
   bool start_place_at(const Eigen::Vector3d& target_base_m, const uint64_t now_ns) noexcept;
+  /// Immediately halt base motion, restore safe posture if observing, and latch kIdle.
   void abort(uint64_t now_ns, StatusCode reason = StatusCode::kAborted) noexcept;
+  /// Feed a direct gripper servo load current measurement (A) into compliant closing control.
   void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
+  /// Feed shared DC rail voltage (V) and Jetson SoC current (A) for indirect sag sensing.
   void on_rail_power_sample(
       const double rail_v, const double soc_a, const uint64_t now_ns) noexcept;
+  /// Trigger immediate human-safety jaw release or target abandon on external vicinity veto.
   void on_external_human_veto(
       uint64_t now_ns, const ArmConfigurationSnapshot& arm_snapshot) noexcept;
+  /// Advance the supervisor state machine by one periodic control step at now_ns.
   void tick(
       const uint64_t now_ns,
       const ArmConfigurationSnapshot& arm_snapshot,
@@ -193,6 +211,7 @@ class GraspSupervisor {
                ? compliant_gripper_.telemetry_status(now_ns, kin_->calibration().compliant_gripper)
                : GripTelemetryStatus{};
   }
+  /// Return true when base_link position falls inside an active spatial cooldown disk.
   bool is_target_in_cooldown(const Eigen::Vector3d& pos_base, uint64_t now_ns) const noexcept;
   bool holding_elevated() const noexcept { return holding_elevated_; }
   std::size_t active_angle_index() const noexcept { return active_angle_idx_; }
@@ -204,6 +223,7 @@ class GraspSupervisor {
   bool is_place_only() const noexcept { return place_only_; }
   bool dry_run() const noexcept { return cfg_.dry_run; }
   void set_dry_run(const bool dry_run) noexcept { cfg_.dry_run = dry_run; }
+  /// Return true when dry_run is false and physical arm or base actuation is active.
   bool owns_actuation() const noexcept {
     return !cfg_.dry_run &&
            ((state_ != GraspSupervisorState::kIdle && state_ != GraspSupervisorState::kAbandoned &&
@@ -273,6 +293,7 @@ class GraspSupervisor {
       const StageId trace_stage,
       const GraspSupervisorState next_state) noexcept;
 
+  // Injected kinematic, collision, actuation, trace, and metric subsystems.
   std::shared_ptr<const M3ProKinematics> kin_{};
   std::shared_ptr<const GraspIkSolver> ik_solver_{};
   std::shared_ptr<const CollisionGuard> guard_{};
@@ -282,6 +303,7 @@ class GraspSupervisor {
   std::shared_ptr<PipelineMetrics> metrics_{};
   GraspSupervisorConfig cfg_{};
 
+  // Finite-state mission progression, trace correlation, and retry state.
   GraspSupervisorState state_{GraspSupervisorState::kIdle};
   ColorId target_color_{ColorId::kAny};
   uint64_t trace_id_{0};
@@ -305,6 +327,7 @@ class GraspSupervisor {
   uint32_t lift_overload_count_{0};
   uint64_t last_guard_token_{0};
   JointArray5 release_pose_kin_deg_{kDefaultInitKinDeg};
+  // Planning telemetry, cooldown ring buffer, compliant grip controller, and locked target.
   uint64_t plan_seq_{0};
   double last_plan_us_{0.0};
   double last_spread_mm_{0.0};
