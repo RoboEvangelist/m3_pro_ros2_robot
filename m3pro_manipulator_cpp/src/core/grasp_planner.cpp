@@ -207,8 +207,10 @@ void GraspSupervisor::tick_hold_lifted(
     return;
   }
   if (place_only_) {
-    active_grip_hold_deg_ =
-        std::clamp(arm_snapshot.gripper.wire_deg, calib.gripper.min_deg, calib.gripper.max_deg);
+    const double cand_deg = holding_elevated_
+                                ? std::max(active_grip_hold_deg_, arm_snapshot.gripper.wire_deg)
+                                : arm_snapshot.gripper.wire_deg;
+    active_grip_hold_deg_ = std::clamp(cand_deg, calib.gripper.min_deg, calib.gripper.max_deg);
   }
   const Eigen::Vector3d& def_tgt = calib.supervisor.place_target_base_m;
   const Eigen::Vector3d& tgt = has_custom_place_target_ ? custom_place_target_base_m_ : def_tgt;

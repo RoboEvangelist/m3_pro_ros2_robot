@@ -42,15 +42,15 @@ arm:
 
 gripper:
   open_deg: 30.0
-  close_deg: 122.0
+  close_deg: 134.0
   min_deg: 30.0
   max_deg: 180.0
-  min_close_deg: 114.0
-  max_close_deg: 155.0
+  min_close_deg: 122.0
+  max_close_deg: 165.0
   max_aperture_m: 0.068
   max_graspable_width_m: 0.060
   min_graspable_width_m: 0.005
-  squeeze_margin_m: 0.012
+  squeeze_margin_m: 0.018
   urdf_rlink1_open_rad: 0.0
   urdf_rlink1_close_rad: -0.95
   verify_enabled: false
@@ -163,16 +163,16 @@ compliant_gripper:
   # Admittance + virtual-spring compliant gripper closing using live current/rail-sag sensing.
   enabled: true
   require_fresh_telemetry: false
-  pre_contact_clearance_deg: 6.0
-  max_compliance_squeeze_deg: 22.0
-  nominal_step_deg: 3.0
-  min_step_deg: 1.0
-  hold_relief_deg: 1.5
+  pre_contact_clearance_deg: 4.0
+  max_compliance_squeeze_deg: 32.0
+  nominal_step_deg: 3.5
+  min_step_deg: 1.5
+  hold_relief_deg: 0.0
   stall_backoff_deg: 3.0
   pre_close_time_ms: 400
   step_period_ms: 160
   step_settle_ms: 150
-  target_grip_current_a: 0.105
+  target_grip_current_a: 0.130
   max_stall_current_a: 0.30
   rail_internal_resistance_ohm: 0.14
   load_ema_alpha: 0.45

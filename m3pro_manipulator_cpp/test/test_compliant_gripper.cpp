@@ -54,8 +54,8 @@ TEST(CompliantGripperTest, ContactAngleAndVirtualSpringCapScaleWithObjectWidth) 
   EXPECT_LT(med.contact_deg(), thin.contact_deg());
   EXPECT_LT(wide.max_target_deg(), med.max_target_deg());
   EXPECT_LT(med.max_target_deg(), thin.max_target_deg());
-  EXPECT_NEAR(wide.max_target_deg(), 91.7, 0.5);
-  EXPECT_NEAR(med.max_target_deg(), 124.8, 0.5);
+  EXPECT_NEAR(wide.max_target_deg(), 101.7, 0.5);
+  EXPECT_NEAR(med.max_target_deg(), 134.8, 0.5);
   EXPECT_DOUBLE_EQ(thin.max_target_deg(), kin->calibration().gripper.max_close_deg);
 }
 
@@ -224,4 +224,48 @@ TEST(CompliantGripperTest, TelemetryStatusProvenanceFreshnessAndStaleAge) {
   ctrl.on_rail_power(11.1, 0.4, t0 + 950 * kMsToNs, cal.compliant_gripper);
   st = ctrl.telemetry_status(t0 + 2000 * kMsToNs, cal.compliant_gripper);
   EXPECT_EQ(st.source, GripTelemetrySource::kRailSag); EXPECT_FALSE(st.fresh); EXPECT_EQ(st.age_ms, 1050u);
+}
+
+TEST(CompliantGripperTest, TightenedGripRetainsFullPreloadAndPreservesHoldAcrossPlaceAt) {
+  std::shared_ptr<M3ProKinematics> kin;
+  const CalibrationConfig cal = load_cfg(kin);
+  EXPECT_DOUBLE_EQ(cal.compliant_gripper.hold_relief_deg, 0.0);
+  CompliantGripperController ctrl;
+  uint64_t t_ns = 1'000'000'000ULL;
+  ctrl.begin(*kin, 0.035, cal.gripper.close_deg, t_ns);
+  double cmd_deg = 0.0; int16_t cmd_ms = 0;
+  for (int i = 0; i < 120; ++i) {
+    t_ns += 50 * kMsToNs; ctrl.on_direct_load_amps(0.02, t_ns, cal.compliant_gripper);
+    if (ctrl.step(t_ns, false, *kin, cmd_deg, cmd_ms) == GripStepAction::kFinished) break;
+  }
+  EXPECT_EQ(ctrl.stop_reason(), GripCloseStopReason::kSpringCap);
+  EXPECT_NEAR(ctrl.hold_deg(), ctrl.max_target_deg(), 1e-6);
+
+  const auto guard = std::make_shared<CollisionGuard>();
+  const auto ik = std::make_shared<GraspIkSolver>(); ik->init(kin, guard);
+  const auto est = std::make_shared<ArmStateEstimator>(); est->init(kin, t_ns);
+  const auto sink = std::make_shared<GripSink>(est, &t_ns);
+  GraspSupervisor sup;
+  sup.init(kin, ik, guard, sink, sink, std::make_shared<NullTracer>(),
+           std::make_shared<PipelineMetrics>(),
+           GraspSupervisorConfig::from_supervisor_params(cal.supervisor, false));
+  sup.start_grasp(ColorId::kAny, t_ns);
+  ArmConfigurationSnapshot snap;
+  for (int i = 0; i < 300 && sup.state() != GraspSupervisorState::kSucceeded; ++i) {
+    t_ns += 50 * kMsToNs; ASSERT_TRUE(est->snapshot(t_ns, snap));
+    const BlockMeasurement3D blk{true, ColorId::kAny, {0.21, 0.0, 0.03}, {0.21, 0.0, 0.03},
+                               0.212, 0.21, 0.0, 0.035, 0.035, 0.04, 0.95, 320, 240, 120, t_ns};
+    sup.tick(t_ns, snap, &blk, true);
+  }
+  ASSERT_EQ(sup.state(), GraspSupervisorState::kSucceeded);
+  const double held_deg = sup.active_grip_hold_deg();
+  EXPECT_GT(held_deg, 130.0);
+  est->on_hardware_readback(cal.arm.lift_kin_deg, 98.0, t_ns);
+  ASSERT_TRUE(sup.start_place_at(Eigen::Vector3d(0.145, 0.165, 0.032), t_ns));
+  for (int i = 0; i < 2; ++i) {
+    t_ns += 50 * kMsToNs; ASSERT_TRUE(est->snapshot(t_ns, snap)); sup.tick(t_ns, snap, nullptr, false);
+  }
+  EXPECT_EQ(sup.state(), GraspSupervisorState::kPlacePregrasp);
+  EXPECT_DOUBLE_EQ(sup.active_grip_hold_deg(), held_deg);
+  EXPECT_EQ(sink->cmds.back().joints_deg[kGripperWireIndex], static_cast<int16_t>(std::lround(held_deg)));
 }
