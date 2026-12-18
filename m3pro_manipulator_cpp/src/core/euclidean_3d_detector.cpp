@@ -30,6 +30,7 @@ bool Euclidean3DClusterDetector::detect_clusters(
     return false;
   }
 
+  // Uniformly stride above-floor voxels into kMaxGraphPoints for fixed-time O(N^2) radius BFS.
   const PointCloudParams& pc = kin_->calibration().pointcloud;
   const std::size_t n_fg = fg_sample_indices_.size();
   const std::size_t stride = std::max<std::size_t>(1U, (n_fg + kMaxGraphPoints - 1U) / kMaxGraphPoints);
@@ -40,6 +41,7 @@ bool Euclidean3DClusterDetector::detect_clusters(
     ++n_graph;
   }
 
+  // Label connected components whose 3D Euclidean pair distance <= cluster_radius_m.
   const double r2 = pc.cluster_radius_m * pc.cluster_radius_m;
   const std::size_t min_pts = std::max<std::size_t>(3U, (pc.min_cluster_points + stride - 1U) / stride);
   uint16_t n_clusters = 0;

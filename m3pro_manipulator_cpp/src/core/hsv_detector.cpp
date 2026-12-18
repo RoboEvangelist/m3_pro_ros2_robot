@@ -90,6 +90,7 @@ void ZeroAllocHsvDetector::bgr_to_hsv_pixel(
   constexpr int kFullCircleDeg = 360;
   constexpr int kOpenCvHueScaleDiv = 2;
 
+  // Integer exact RGB -> OpenCV HSV [0..179, 0..255, 0..255] avoiding floating-point division.
   const uint8_t vmax = std::max({r, g, b}), vmin = std::min({r, g, b});
   const uint8_t diff = static_cast<uint8_t>(vmax - vmin);
   v = vmax;
@@ -151,6 +152,7 @@ void ZeroAllocHsvDetector::detect_single_color(
   morph_3x3<true>(w, h, mask, tmp);
   morph_3x3<false>(w, h, tmp, mask);
 
+  // Label 4-connected foreground regions via fixed bfs_queue_ without heap growth.
   uint16_t* const labels = label_buf_.data();
   int32_t* const queue = bfs_queue_.data();
   for (int y = 0; y < h; ++y) {

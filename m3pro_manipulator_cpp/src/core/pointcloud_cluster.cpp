@@ -12,6 +12,7 @@ uint16_t PointCloudClusterDetector3D::cluster_foreground_grid(
   constexpr int kGridMax = static_cast<int>(kGridCellsPerAxis) - 1;
   uint16_t n_clusters = 0;
   uint16_t temp_label = kMaxClusters + 1U;
+  // Connected-components 8-neighbor BFS over non-empty BEV cells to group objects.
   for (std::size_t ti = 0; ti < n_touched; ++ti) {
     const uint16_t start = touched_cells_[ti];
     if (cell_cluster_[start] != 0U) {
@@ -100,6 +101,7 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
         color_hits * kColorHitDivisor < static_cast<uint32_t>(cluster_pts_.size())) {
       continue;
     }
+    // Compute 3D PCA box relative to the local tilted floor estimate under the cluster center.
     BlockMeasurement3D cand{};
     const double local_z_floor = eval_floor_z(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
     (void)z_floor;

@@ -18,6 +18,7 @@ bool DepthPoseEstimator3D::map_color_to_depth_pixel(
   }
   int ud = 0;
   int vd = 0;
+  // Reproject color pixels onto unaligned depth map using normalized optical rays (x/z, y/z).
   if (depth_w == color_intr.width && depth_h == color_intr.height) {
     ud = static_cast<int>(std::lround(u_c));
     vd = static_cast<int>(std::lround(v_c));
@@ -83,6 +84,7 @@ bool DepthPoseEstimator3D::verify_object_in_jaws(
     return false;
   }
 
+  // Check projected wrist TCP pixel neighborhood in raw depth for close-range jaw occupancy.
   const double u_c = color_intr.fx * (p_cam.x() / p_cam.z()) + color_intr.cx;
   const double v_c = color_intr.fy * (p_cam.y() / p_cam.z()) + color_intr.cy;
   int u_d = 0;
