@@ -57,6 +57,7 @@ Status M3ProKinematics::init_from_urdf(const std::string& urdf_path, const Calib
   SE3Pose pending_fixed = SE3Pose::identity();
   bool has_post_arm5 = false;
   SE3Pose post_arm5 = SE3Pose::identity();
+  // Fold fixed segments before each revolute axis into its joint frame to build 5 fast segments.
   for (unsigned int i = 0; i < chain_tcp.getNrOfSegments(); ++i) {
     const KDL::Segment& seg = chain_tcp.getSegment(i);
     if (seg.getJoint().getType() != KDL::Joint::None) {
@@ -106,6 +107,8 @@ Status M3ProKinematics::init_from_urdf(const std::string& urdf_path, const Calib
 
   ArmFkResult zero_fk;
   forward_kinematics(JointArray5{0.0, 0.0, 0.0, 0.0, 0.0}, zero_fk);
+  // Extract upright planar link lengths (shoulder offset, upper arm l2, forearm l3, wrist-to-TCP l4)
+  // so Stage 1 analytical IK computes closed-form seeds directly from the active URDF.
   arm1_origin_base_ = zero_fk.link_poses_base[0].pos;
   shoulder_r_offset_ = zero_fk.link_poses_base[1].pos.x() - arm1_origin_base_.x();
   shoulder_z_ = zero_fk.link_poses_base[1].pos.z();
@@ -121,6 +124,7 @@ Eigen::Matrix3d M3ProKinematics::rodrigues(
 }
 
 SE3Pose M3ProKinematics::eval_segment(const SegmentTransform& seg, const double q_rad) noexcept {
+  // Rotate both orientation and frame_to_tip translation around joint_origin axis.
   const Eigen::Matrix3d rq = rodrigues(seg.joint_axis, q_rad);
   return SE3Pose{rq * seg.frame_to_tip.rot,
                  seg.joint_origin + rq * (seg.frame_to_tip.pos - seg.joint_origin)};
@@ -160,6 +164,7 @@ double M3ProKinematics::width_to_gripper_close_deg(const double width_m) const n
       width_m >= calib_.gripper.max_aperture_m) {
     return calib_.gripper.close_deg;
   }
+  // Subtract inward preload margin so jaws compress elastically around the object.
   const double target_gap = std::max(0.0, width_m - calib_.gripper.squeeze_margin_m);
   const double frac = 1.0 - std::clamp(target_gap / calib_.gripper.max_aperture_m, 0.0, 1.0);
   const double deg =
