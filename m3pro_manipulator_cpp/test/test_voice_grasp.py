@@ -184,6 +184,18 @@ class SshCdrTransportTest(unittest.TestCase):
     self.assertIn("/m3pro/voice_rgb_image", bridge_src)
     self.assertIn("/asr", bridge_src)
 
+  def test_bringup_supervisor_voice_and_cdr_compiles(self) -> None:
+    import re
+    br = _load_mod("m3pro_robot_bringup", os.path.join(SCRIPTS_DIR, "m3pro_robot_bringup.py"))
+    script = br.build_remote_supervisor_script(
+        30, True, "/tmp/w.pt", "", "p", "y", enable_voice=True,
+        piper_tts_src="print('tts')", cdr_bridge_src="print('cdr')")
+    compile(script, "<supervisor_voice_cdr>", "exec")
+    for tok in ("except OSError", "M3PRO_CDR_OUT_FD", "largemodel asr", "m3pro_piper_tts"):
+      self.assertIn(tok, script)
+    self.assertNotIn("@", script)
+    self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", script))
+
 
 if __name__ == "__main__":
   unittest.main()

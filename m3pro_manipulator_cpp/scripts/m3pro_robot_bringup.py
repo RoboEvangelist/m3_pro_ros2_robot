@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import signal
 import subprocess
+import sys
 import time
 from typing import Optional
 
@@ -18,7 +19,12 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from std_msgs.msg import String
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from m3pro_ssh_transport import SshCdrBridge, build_remote_voice_and_bridge_sources
+
 DEFAULT_WEIGHTS = "/home/jetson/MODELS/yoloworld/yolov8s-worldv2.pt"
+DEFAULT_PIPER_VOICE = "/home/jetson/MODELS/tts/en/en_US-libritts-high.onnx"
+_ASR_YAML = "/home/jetson/M3Pro_ws/install/largemodel/share/largemodel/config/yahboom.yaml"
 DEFAULT_INIT_ARM6_WIRE = [90, 130, 0, 5, 90, 30]
 DEFAULT_HOME_TIME_MS = 1800
 _HOME_SETTLE_SEC = 2.4
@@ -47,17 +53,58 @@ def bundle_detector_2d_script(adapters_src: str, node_src: str) -> str:
   return adapters_src.rstrip() + "\n\n" + "\n".join(kept_lines) + "\n"
 
 
+_PULSE_SETUP = (
+    'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; '
+    "pactl set-default-sink alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo 2>/dev/null || true; "
+    "pactl set-default-source alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback 2>/dev/null || true; "
+    "pactl set-source-mute alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback 0 2>/dev/null || true; "
+    "pactl set-source-volume alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback 100% 2>/dev/null || true; "
+    "pactl set-sink-mute alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo 0 2>/dev/null || true; "
+    "pactl set-sink-volume alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo 95% 2>/dev/null || true; "
+)
+
+
+def _proc_scan_src() -> str:
+  """Generate OSError-safe /proc cmdline scanner so short-lived PIDs never abort bringup."""
+  return (
+      "cmds = []\n"
+      "for pid in os.listdir('/proc'):\n"
+      "  if pid.isdigit() and pid != my_pid:\n"
+      "    try: cmds.append(open(f'/proc/{pid}/cmdline', 'rb').read().replace(b'\\x00', b' ').decode('utf-8', 'replace'))\n"
+      "    except OSError: pass\n")
+
+
+def _remote_loop_body(bridge_cmd: str) -> str:
+  """Generate signal-safe shutdown and SSH stdin/CDR lifecycle watcher for remote supervisor."""
+  return f"""stop = False
+def _on_sig(_s, _f):
+  global stop
+  stop = True
+signal.signal(signal.SIGINT, _on_sig); signal.signal(signal.SIGTERM, _on_sig)
+while not stop:
+  if {bool(bridge_cmd)!r}:
+    if bp.poll() is not None: break
+    time.sleep(0.25)
+  else:
+    r, _, _ = select.select([sys.stdin.buffer], [], [], 0.25)
+    if r and not sys.stdin.buffer.read(1): break
+for sig, wait_s in ((signal.SIGINT, 2.0), (signal.SIGTERM, 1.0), (signal.SIGKILL, 0.5)):
+  for p in children:
+    if p.poll() is None:
+      try: os.killpg(os.getpgid(p.pid), sig)
+      except ProcessLookupError: pass
+  for p in children:
+    if p.poll() is None:
+      try: p.wait(timeout=wait_s)
+      except subprocess.TimeoutExpired: pass
+"""
+
+
 def build_remote_supervisor_script(
-    ros_domain_id: int,
-    enable_yoloworld: bool,
-    yoloworld_weights: str,
-    target_prompt: str,
-    power_monitor_src: str,
-    yoloworld_src: str,
-    cloud_relay_src: str = "",
-    detector_backend: str = "yoloworld",
-    mcu_bridge_src: str = "",
-    enable_arm_kin: bool = True,
+    ros_domain_id: int, enable_yoloworld: bool, yoloworld_weights: str, target_prompt: str,
+    power_monitor_src: str, yoloworld_src: str, cloud_relay_src: str = "",
+    detector_backend: str = "yoloworld", mcu_bridge_src: str = "", enable_arm_kin: bool = True,
+    enable_voice: bool = False, piper_tts_src: str = "", cdr_bridge_src: str = "",
 ) -> str:
   """Generate an in-memory remote Python script that writes zero files to the robot."""
   setup = f"{_REMOTE_SETUP}export ROS_DOMAIN_ID={int(ros_domain_id)}; "
@@ -69,48 +116,29 @@ def build_remote_supervisor_script(
   mcu_cmd = setup + "exec python3 -c " + shlex.quote(mcu_bridge_src) if mcu_bridge_src else ""
   relay_cmd = setup + "exec python3 -c " + shlex.quote(cloud_relay_src) if cloud_relay_src else ""
   det_args = [f"-p detector_backend:={shlex.quote(detector_backend)}"]
-  if yoloworld_weights:
-    det_args.append(f"-p weights_path:={shlex.quote(yoloworld_weights)}")
-  if target_prompt:
-    det_args.append(f"-p initial_prompt:={shlex.quote(target_prompt)}")
-  det_cmd = (setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) +
-             " --ros-args " + " ".join(det_args))
-  return f"""import os, select, signal, subprocess, sys
-my_pid = str(os.getpid())
-cmds = []
-for pid in os.listdir('/proc'):
-  if pid.isdigit() and pid != my_pid:
-    try:
-      cmds.append(open(f'/proc/{{pid}}/cmdline', 'rb').read().replace(b'\\x00', b' ').decode('utf-8', 'replace'))
-    except OSError:
-      pass
-children = []
-spawn = lambda c: children.append(subprocess.Popen(['bash', '-c', c], start_new_session=True, stdin=subprocess.DEVNULL))
-if not any('dabai_dcw2' in c or 'orbbec_camera_node' in c for c in cmds): spawn({cam_cmd!r})
-if {bool(enable_arm_kin)!r} and not any('kin_srv' in c or 'kin_ik_fk' in c for c in cmds): spawn({kin_cmd!r})
-if {bool(mcu_cmd)!r} and not any('m3pro_mcu_bridge' in c for c in cmds): spawn({mcu_cmd!r})
-if not any('m3pro_power_monitor' in c for c in cmds): spawn({pwr_cmd!r})
-if {bool(relay_cmd)!r} and not any('m3pro_cloud_relay' in c for c in cmds): spawn({relay_cmd!r})
-if {bool(enable_yoloworld)!r} and not any('m3pro_detector_2d_node' in c or 'm3pro_yoloworld_node' in c for c in cmds): spawn({det_cmd!r})
-stop = False
-def _on_sig(_s, _f):
-  global stop
-  stop = True
-signal.signal(signal.SIGINT, _on_sig)
-signal.signal(signal.SIGTERM, _on_sig)
-while not stop:
-  r, _, _ = select.select([sys.stdin.buffer], [], [], 0.25)
-  if r and not sys.stdin.buffer.read(1): break
-for sig, wait_s in ((signal.SIGINT, 2.0), (signal.SIGTERM, 1.0), (signal.SIGKILL, 0.5)):
-  for p in children:
-    if p.poll() is None:
-      try: os.killpg(os.getpgid(p.pid), sig)
-      except ProcessLookupError: pass
-  for p in children:
-    if p.poll() is None:
-      try: p.wait(timeout=wait_s)
-      except subprocess.TimeoutExpired: pass
-"""
+  if yoloworld_weights: det_args.append(f"-p weights_path:={shlex.quote(yoloworld_weights)}")
+  if target_prompt: det_args.append(f"-p initial_prompt:={shlex.quote(target_prompt)}")
+  det_cmd = setup + "YOLO_OFFLINE=1 exec python3 -c " + shlex.quote(yoloworld_src) + " --ros-args " + " ".join(det_args)
+  asr_cmd = setup + _PULSE_SETUP + f"exec env PYTHONUNBUFFERED=1 ros2 run largemodel asr --ros-args -r __node:=asr --params-file {_ASR_YAML}"
+  piper_cmd = setup + _PULSE_SETUP + "exec python3 -u -c " + shlex.quote(piper_tts_src) if piper_tts_src else ""
+  bridge_cmd = setup + "exec python3 -u -c " + shlex.quote(cdr_bridge_src) if cdr_bridge_src else ""
+  head = (
+      "import os, select, signal, subprocess, sys, time\nmy_pid, children = str(os.getpid()), []\n"
+      + ("in_fd, out_fd = os.dup(0), os.dup(1); os.dup2(2, 1)\n"
+         f"bp = subprocess.Popen(['bash', '-c', {bridge_cmd!r}], start_new_session=True, stdin=subprocess.DEVNULL, "
+         "pass_fds=(in_fd, out_fd), env={**os.environ, 'M3PRO_CDR_IN_FD': str(in_fd), 'M3PRO_CDR_OUT_FD': str(out_fd)})\n"
+         "children.append(bp); os.close(in_fd); os.close(out_fd)\n" if bridge_cmd else "")
+      + _proc_scan_src()
+      + "spawn = lambda c: children.append(subprocess.Popen(['bash', '-c', c], start_new_session=True, stdin=subprocess.DEVNULL))\n"
+      f"if not any('dabai_dcw2' in c or 'orbbec_camera_node' in c for c in cmds): spawn({cam_cmd!r})\n"
+      f"if {bool(enable_arm_kin)!r} and not any('kin_srv' in c or 'kin_ik_fk' in c for c in cmds): spawn({kin_cmd!r})\n"
+      f"if {bool(mcu_cmd)!r} and not any('m3pro_mcu_bridge' in c for c in cmds): spawn({mcu_cmd!r})\n"
+      f"if not any('m3pro_power_monitor' in c for c in cmds): spawn({pwr_cmd!r})\n"
+      f"if {bool(relay_cmd)!r} and not any('m3pro_cloud_relay' in c for c in cmds): spawn({relay_cmd!r})\n"
+      f"if {bool(enable_yoloworld)!r} and not any('m3pro_detector_2d_node' in c or 'm3pro_yoloworld_node' in c for c in cmds): spawn({det_cmd!r})\n"
+      f"if {bool(enable_voice)!r} and not any('largemodel/lib/largemodel/asr' in c for c in cmds): spawn({asr_cmd!r})\n"
+      f"if {bool(enable_voice and piper_cmd)!r} and not any('m3pro_piper_tts' in c for c in cmds): spawn({piper_cmd!r})\n")
+  return head + _remote_loop_body(bridge_cmd)
 
 
 class RobotBringupNode(Node):
@@ -130,19 +158,21 @@ class RobotBringupNode(Node):
     self._domain_id = int(p("ros_domain_id", int(os.environ.get("ROS_DOMAIN_ID", "30"))))
     self._init_wire = [int(v) for v in p("init_arm6_wire", DEFAULT_INIT_ARM6_WIRE)]
     self._init_time_ms = int(p("init_move_time_ms", DEFAULT_HOME_TIME_MS))
-    default_arm6 = "/m3pro/remote_arm6_joints" if self._robot_ssh else "/arm6_joints"
-    arm6_topic = str(p("arm6_topic", default_arm6))
-
-    self._ssh_proc: Optional[subprocess.Popen] = None
+    self._enable_voice = bool(p("enable_voice", False))
+    self._use_cdr_bridge = bool(p("use_ssh_cdr_bridge", True))
+    self._piper_voice = str(p("piper_voice_path", DEFAULT_PIPER_VOICE))
+    arm6_topic = str(p("arm6_topic", "/m3pro/remote_arm6_joints" if self._robot_ssh else "/arm6_joints"))
+    self._ssh_proc, self._cdr_bridge = None, None
     self._has_info = self._has_sensor = self._prompt_sent = False
-    self._det_ready = not self._enable_yolo
-    self._mcu_ready = not bool(self._robot_ssh)
-    self._mcu_arm6_fwd = 0
-    self._home_attempts = 0
-    self._last_home_pub_s = 0.0
+    self._det_ready, self._mcu_ready = not self._enable_yolo, not bool(self._robot_ssh)
+    self._mcu_arm6_fwd, self._home_attempts, self._last_home_pub_s = 0, 0, 0.0
     self._home_sent_s: Optional[float] = None
     self._start_s = time.monotonic()
+    self._init_ros_io(arm6_topic)
+    self._start_remote_stream()
+    self._timer = self.create_timer(0.2, self._tick_readiness)
 
+  def _init_ros_io(self, arm6_topic: str) -> None:
     self._arm6_pub = self.create_publisher(ArmJoints, arm6_topic, 10)
     self._prompt_pub = self.create_publisher(String, "/grasp_prompt", 10)
     self.create_subscription(CameraInfo, "/camera/color/camera_info", lambda _m: setattr(self, "_has_info", True), qos_profile_sensor_data)
@@ -153,8 +183,6 @@ class RobotBringupNode(Node):
       self.create_subscription(Image, "/camera/depth/image_raw", lambda _m: setattr(self, "_has_sensor", True), qos_profile_sensor_data)
     self.create_subscription(String, "/m3pro/detector_2d_status", self._on_det_status, 10)
     self.create_subscription(String, "/m3pro/mcu_bridge_status", self._on_mcu_status, 10)
-    self._start_remote_stream()
-    self._timer = self.create_timer(0.2, self._tick_readiness)
 
   def _on_det_status(self, msg: String) -> None:
     try:
@@ -179,20 +207,23 @@ class RobotBringupNode(Node):
     here = Path(__file__).resolve().parent
     read_s = lambda nm: (here / nm).read_text(encoding="utf-8")
     det_bundle = bundle_detector_2d_script(read_s("m3pro_detector_adapters.py"), read_s("m3pro_detector_2d_node.py"))
+    piper_src, cdr_src = build_remote_voice_and_bridge_sources(self._piper_voice)
     script_bytes = build_remote_supervisor_script(
         self._domain_id, self._enable_yolo, self._weights, "",
         read_s("m3pro_power_monitor.py"), det_bundle,
-        cloud_relay_src=read_s("m3pro_cloud_relay.py"),
-        detector_backend=self._det_backend,
-        mcu_bridge_src=read_s("m3pro_mcu_bridge.py")).encode("utf-8")
+        cloud_relay_src=read_s("m3pro_cloud_relay.py"), detector_backend=self._det_backend,
+        mcu_bridge_src=read_s("m3pro_mcu_bridge.py"), enable_voice=self._enable_voice,
+        piper_tts_src=piper_src if self._enable_voice else "",
+        cdr_bridge_src=cdr_src if self._use_cdr_bridge else "").encode("utf-8")
     bootstrap = "import sys; n=int(sys.stdin.buffer.readline()); exec(sys.stdin.buffer.read(n).decode('utf-8'))"
     self._ssh_proc = subprocess.Popen(
-        ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh,
-         f"python3 -u -c {shlex.quote(bootstrap)}"],
-        stdin=subprocess.PIPE, start_new_session=True)
+        ["ssh", "-T", "-o", "BatchMode=yes", self._robot_ssh, f"python3 -u -c {shlex.quote(bootstrap)}"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE if self._use_cdr_bridge else None, start_new_session=True)
     assert self._ssh_proc.stdin is not None
     self._ssh_proc.stdin.write(f"{len(script_bytes)}\n".encode("ascii") + script_bytes)
     self._ssh_proc.stdin.flush()
+    if self._use_cdr_bridge:
+      self._cdr_bridge = SshCdrBridge(self, self._ssh_proc.stdin, self._ssh_proc.stdout)
     self.get_logger().info(f"Started streamed bringup on {self._robot_ssh} (backend={self._det_backend}).")
 
   def _publish_home_arm6(self, now_s: float) -> None:
@@ -237,6 +268,9 @@ class RobotBringupNode(Node):
 
   def shutdown_remote(self) -> None:
     """Escalate SIGINT->SIGTERM->SIGKILL across the remote SSH process group on exit."""
+    bridge, self._cdr_bridge = self._cdr_bridge, None
+    if bridge is not None:
+      bridge.close()
     proc, self._ssh_proc = self._ssh_proc, None
     if proc is None:
       return
