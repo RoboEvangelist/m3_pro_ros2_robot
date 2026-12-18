@@ -157,3 +157,113 @@ class SshCdrBridge:
       if s is not None:
         try: s.close()
         except OSError: pass
+
+
+_PIPER_NODE_BODY = """class PiperNode(Node):
+  def __init__(self):
+    super().__init__('m3pro_piper_tts')
+    self._q, self._lock, self._proc, self._epoch = queue.Queue(), threading.Lock(), None, 0
+    self._voice = piper.PiperVoice.load(VOICE_PATH, config_path=VOICE_PATH + '.json', use_cuda=False)
+    self._player = shutil.which('paplay') or shutil.which('aplay')
+    self.create_subscription(String, '/m3pro/tts_say', self._on_tts, 10)
+    self.create_subscription(Bool, '/wakeup', self._on_barge, 10)
+    self.create_subscription(Bool, '/record_status', self._on_barge, 10)
+    self.get_logger().info(f'm3pro_piper_tts ready (player={self._player})')
+    threading.Thread(target=self._run, daemon=True).start()
+  def _on_tts(self, msg):
+    if msg.data.strip():
+      with self._lock: self._q.put((self._epoch, msg.data.strip()))
+  def _on_barge(self, msg):
+    if not msg.data: return
+    with self._lock:
+      self._epoch += 1
+      if self._proc is not None and self._proc.poll() is None:
+        try: self._proc.terminate()
+        except OSError: pass
+  def _run(self):
+    while rclpy.ok():
+      ep, txt = self._q.get()
+      if ep != self._epoch or not self._player: continue
+      with wave.open(WAV_PATH, 'wb') as wf:
+        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(self._voice.config.sample_rate)
+        self._voice.synthesize(txt, wf)
+      with self._lock:
+        if ep != self._epoch: continue
+        self._proc = subprocess.Popen([self._player, WAV_PATH], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      self._proc.wait()
+rclpy.init(); n = PiperNode()
+try: rclpy.spin(n)
+except KeyboardInterrupt: pass
+finally: n.destroy_node(); rclpy.shutdown()
+"""
+
+
+def _build_piper_tts_src(piper_voice_path: str) -> str:
+  """Generate in-memory Jetson Piper TTS subscriber script with wake barge-in."""
+  return (
+      f"import os, piper, queue, rclpy, shutil, subprocess, threading, wave\n"
+      f"from rclpy.node import Node\nfrom std_msgs.msg import Bool, String\n"
+      f"VOICE_PATH, WAV_PATH = {piper_voice_path!r}, '/tmp/m3pro_piper_out.wav'\n"
+      + _PIPER_NODE_BODY)
+
+
+def _remote_cdr_loop_src() -> str:
+  """Generate stdio CDR framing read/write helpers for Jetson child script."""
+  return f"""import importlib, os, queue, rclpy, signal, struct, threading, time
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.serialization import deserialize_message, serialize_message
+MAGIC, HDR = {MAGIC!r}, struct.Struct('<4sHI')
+in_f = os.fdopen(int(os.environ['M3PRO_CDR_IN_FD']), 'rb', buffering=0)
+out_f = os.fdopen(int(os.environ['M3PRO_CDR_OUT_FD']), 'wb', buffering=0)
+w_lock, last_ts, rx_q = threading.Lock(), {{}}, queue.Queue(maxsize=256)
+def send_frame(topic, msg, min_dt):
+  now = time.monotonic()
+  if min_dt > 0.0 and (now - last_ts.get(topic, 0.0)) < min_dt: return
+  last_ts[topic] = now
+  tb, pb = topic.encode('utf-8'), bytes(serialize_message(msg))
+  with w_lock: out_f.write(HDR.pack(MAGIC, len(tb), len(pb)) + tb + pb); out_f.flush()
+def read_loop():
+  buf = bytearray()
+  while (ch := in_f.read(65536)):
+    buf.extend(ch)
+    while True:
+      i = buf.find(MAGIC)
+      if i < 0: del buf[:-3]; break
+      if i > 0: del buf[:i]
+      if len(buf) < HDR.size: break
+      _, tl, pl = HDR.unpack_from(buf, 0)
+      if not (1 <= tl <= {MAX_TOPIC_BYTES}) or pl > {MAX_FRAME_BYTES}: del buf[:1]; continue
+      if len(buf) < HDR.size + tl + pl: break
+      try: rx_q.put_nowait((buf[HDR.size:HDR.size + tl].decode('utf-8', 'replace'), bytes(buf[HDR.size + tl:HDR.size + tl + pl])))
+      except queue.Full: pass
+      del buf[:HDR.size + tl + pl]
+  os.kill(os.getpid(), signal.SIGTERM)
+"""
+
+
+def _build_remote_cdr_bridge_src() -> str:
+  """Generate complete standalone Jetson binary CDR stdio bridge script."""
+  node_src = f"""rclpy.init(); n = Node('m3pro_remote_cdr_bridge')
+rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+pubs = {{t: (n.create_publisher(getattr(importlib.import_module(m), c), t, rel), getattr(importlib.import_module(m), c)) for t, m, c in {WS_TO_ROBOT_SPECS!r}}}
+for t, m, c, dt, sens in {ROBOT_TO_WS_SPECS!r}:
+  cls = getattr(importlib.import_module(m), c)
+  n.create_subscription(cls, '/camera/color/image_raw' if t == '/m3pro/voice_rgb_image' else t, lambda msg, tt=t, md=dt: send_frame(tt, msg, md), qos_profile_sensor_data if sens else rel)
+def drain():
+  for _ in range(64):
+    try: t, p = rx_q.get_nowait()
+    except queue.Empty: break
+    if t in pubs: pubs[t][0].publish(deserialize_message(p, pubs[t][1]))
+n.create_timer(0.01, drain); threading.Thread(target=read_loop, daemon=True).start()
+try: rclpy.spin(n)
+except KeyboardInterrupt: pass
+finally: n.destroy_node(); rclpy.shutdown()
+"""
+  return _remote_cdr_loop_src() + node_src
+
+
+def build_remote_voice_and_bridge_sources(piper_voice_path: str) -> tuple[str, str]:
+  """Return (piper_tts_node_src, remote_cdr_bridge_src) for zero-file Jetson streaming."""
+  return _build_piper_tts_src(piper_voice_path), _build_remote_cdr_bridge_src()
+

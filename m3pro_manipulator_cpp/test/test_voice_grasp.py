@@ -171,6 +171,19 @@ class SshCdrTransportTest(unittest.TestCase):
     self.assertEqual(got, ["pick the green toy"])
     tx_b.close(); rx_b.close(); ex.shutdown(); n_tx.destroy_node(); n_rx.destroy_node()
 
+  def test_remote_voice_and_bridge_sources_compile_cleanly(self) -> None:
+    import re
+    tts_src, bridge_src = ST.build_remote_voice_and_bridge_sources("/tmp/voice.onnx")
+    for src in (tts_src, bridge_src):
+      compile(src, "<remote_voice_helper>", "exec")
+      self.assertNotIn("@", src)
+      self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", src))
+    self.assertIn("m3pro_piper_tts", tts_src)
+    self.assertIn("paplay", tts_src)
+    self.assertIn("M3PRO_CDR_OUT_FD", bridge_src)
+    self.assertIn("/m3pro/voice_rgb_image", bridge_src)
+    self.assertIn("/asr", bridge_src)
+
 
 if __name__ == "__main__":
   unittest.main()
