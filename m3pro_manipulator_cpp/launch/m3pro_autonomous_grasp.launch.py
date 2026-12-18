@@ -84,24 +84,24 @@ def select_autonomous_nodes(
   active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
   extra_grasp = {"pointcloud_backend": pointcloud_backend, **(_REMOTE_GRASP if use_remote_relay else {})}
   orch_on, voice_on = ws_mod._as_bool(enable_orchestrator), ws_mod._as_bool(enable_voice)
-  cdr_on = ws_mod._as_bool(use_ssh_cdr_bridge)
-  orch_params = {"auto_start": ("/m3pro_robot_bringup" in active), "survey_only": ws_mod._as_bool(dry_run),
+  dry_b, cdr_on = ws_mod._as_bool(dry_run), ws_mod._as_bool(use_ssh_cdr_bridge)
+  orch_params = {"auto_start": ("/m3pro_robot_bringup" in active), "survey_only": dry_b,
                  "size_metric": str(size_metric), "scheduler_type": str(scheduler_type),
                  "max_objects": int(max_objects)} if orch_on else None
   if orch_params is not None and use_remote_relay: orch_params["cmd_vel_topic"] = "/m3pro/remote_cmd_vel"
   eff_prompt = "orchestrate" if (orch_on and not str(target_prompt).strip()) else target_prompt
   actions = ws_mod.select_nodes_to_launch(
-      pkg_share, dry_run, target_color, running_nodes=active, extra_grasp_params=extra_grasp,
+      pkg_share, dry_b, target_color, running_nodes=active, extra_grasp_params=extra_grasp,
       extra_feedback_params=_REMOTE_FB if use_remote_relay else None,
       enable_orchestrator=orch_on, orchestrator_params=orch_params)
   if voice_on:
-    actions.append(_voice_node_action(pkg_share, active, dry_run, gemma_base_url, bool(use_remote_relay and cdr_on)))
+    actions.append(_voice_node_action(pkg_share, active, dry_b, gemma_base_url, bool(use_remote_relay and cdr_on)))
   actions.append(_bringup_node_action(active, {
       "robot_ssh": robot_ssh, "enable_yoloworld": enable_yoloworld,
       "detector_backend": detector_backend, "detector_weights": yoloworld_weights,
       "yoloworld_weights": yoloworld_weights, "target_prompt": eff_prompt,
-      "dry_run": dry_run, "auto_home_on_start": auto_home_on_start,
-      "enable_voice": enable_voice, "use_ssh_cdr_bridge": use_ssh_cdr_bridge,
+      "dry_run": dry_b, "auto_home_on_start": auto_home_on_start,
+      "enable_voice": voice_on, "use_ssh_cdr_bridge": cdr_on,
       "arm6_topic": "/m3pro/remote_arm6_joints" if use_remote_relay else "/arm6_joints"}))
   return actions
 
