@@ -25,6 +25,12 @@ from launch_ros.actions import Node
 NODE_QUERY_TIMEOUT_SEC = 3.0
 
 
+def _as_bool(val) -> bool:
+  if isinstance(val, bool):
+    return val
+  return str(val).strip().lower() in ("1", "true", "yes")
+
+
 def _query_running_nodes() -> set[str]:
   """Return active ROS 2 node names on the current domain without failing offline."""
   try:
@@ -38,58 +44,56 @@ def _query_running_nodes() -> set[str]:
     return set()
 
 
+def _build_candidates(
+    ros_params_file: str, robot_description: str, feedback_params: dict,
+    grasp_params: dict, enable_orchestrator: bool, orch_params: dict,
+) -> list:
+  cands = [
+      (("/robot_state_publisher", "/m3pro_robot_state_publisher"), "m3pro_robot_state_publisher",
+       lambda: Node(package="robot_state_publisher", executable="robot_state_publisher",
+                    name="m3pro_robot_state_publisher", parameters=[{"robot_description": robot_description}])),
+      (("/m3pro_arm_feedback_node",), "m3pro_arm_feedback_node",
+       lambda: Node(package="m3pro_manipulator_cpp", executable="arm_feedback_node",
+                    name="m3pro_arm_feedback_node", output="screen", parameters=[ros_params_file, feedback_params])),
+      (("/m3pro_block_grasp_node",), "m3pro_block_grasp_node",
+       lambda: Node(package="m3pro_manipulator_cpp", executable="block_grasp_node",
+                    name="m3pro_block_grasp_node", output="screen", parameters=[ros_params_file, grasp_params])),
+      (("/m3pro_metrics_logger",), "m3pro_metrics_logger",
+       lambda: Node(package="m3pro_manipulator_cpp", executable="m3pro_metrics_logger.py",
+                    name="m3pro_metrics_logger", output="screen", parameters=[ros_params_file])),
+  ]
+  if _as_bool(enable_orchestrator):
+    cands.append((
+        ("/m3pro_size_orchestrator",), "m3pro_size_orchestrator",
+        lambda: Node(package="m3pro_manipulator_cpp", executable="m3pro_size_orchestrator.py",
+                     name="m3pro_size_orchestrator", output="screen", parameters=[ros_params_file, orch_params]),
+    ))
+  return cands
+
+
 def select_nodes_to_launch(
     pkg_share: str, dry_run, default_target_color, running_nodes: set[str] | None = None,
     extra_grasp_params: dict | None = None,
     extra_feedback_params: dict | None = None,
+    enable_orchestrator: bool = False,
+    orchestrator_params: dict | None = None,
 ) -> list:
   """Build launch actions while skipping any node already active on the ROS domain."""
-  urdf_file = os.path.join(pkg_share, "config", "M3Pro.urdf")
-  offset_file = os.path.join(pkg_share, "config", "offset_value.yaml")
-  config_file = os.path.join(pkg_share, "config", "manipulator_config.yaml")
-  ros_params_file = os.path.join(pkg_share, "config", "ros_params.yaml")
-  with open(urdf_file, "r", encoding="utf-8") as fh:
+  cfg = lambda f: os.path.join(pkg_share, "config", f)
+  with open(cfg("M3Pro.urdf"), "r", encoding="utf-8") as fh:
     robot_description = fh.read()
-
-  feedback_params = {
-      "urdf_path": urdf_file, "offset_yaml_path": offset_file,
-      "config_yaml_path": config_file,
-  }
-  if extra_feedback_params:
-    feedback_params.update(extra_feedback_params)
-  grasp_params = {
-      "urdf_path": urdf_file, "offset_yaml_path": offset_file,
-      "config_yaml_path": config_file, "dry_run": dry_run,
-      "default_target_color": default_target_color,
-  }
-  if extra_grasp_params:
-    grasp_params.update(extra_grasp_params)
+  fb_p = {"urdf_path": cfg("M3Pro.urdf"), "offset_yaml_path": cfg("offset_value.yaml"),
+          "config_yaml_path": cfg("manipulator_config.yaml"), **(extra_feedback_params or {})}
+  gr_p = {"urdf_path": cfg("M3Pro.urdf"), "offset_yaml_path": cfg("offset_value.yaml"),
+          "config_yaml_path": cfg("manipulator_config.yaml"), "dry_run": dry_run,
+          "default_target_color": default_target_color, **(extra_grasp_params or {})}
+  if _as_bool(enable_orchestrator):
+    gr_p.setdefault("allow_corner_autostart", False)
+  orch_p = {"survey_only": _as_bool(dry_run), **(orchestrator_params or {})}
   active = _query_running_nodes() if running_nodes is None else running_nodes
-  candidates = [
-      (("/robot_state_publisher", "/m3pro_robot_state_publisher"), "m3pro_robot_state_publisher",
-       lambda: Node(package="robot_state_publisher", executable="robot_state_publisher",
-                    name="m3pro_robot_state_publisher",
-                    parameters=[{"robot_description": robot_description}])),
-      (("/m3pro_arm_feedback_node",), "m3pro_arm_feedback_node",
-       lambda: Node(package="m3pro_manipulator_cpp", executable="arm_feedback_node",
-                    name="m3pro_arm_feedback_node", output="screen",
-                    parameters=[ros_params_file, feedback_params])),
-      (("/m3pro_block_grasp_node",), "m3pro_block_grasp_node",
-       lambda: Node(package="m3pro_manipulator_cpp", executable="block_grasp_node",
-                    name="m3pro_block_grasp_node", output="screen",
-                    parameters=[ros_params_file, grasp_params])),
-      (("/m3pro_metrics_logger",), "m3pro_metrics_logger",
-       lambda: Node(package="m3pro_manipulator_cpp", executable="m3pro_metrics_logger.py",
-                    name="m3pro_metrics_logger", output="screen",
-                    parameters=[ros_params_file])),
-  ]
-  actions: list = []
-  for match_names, node_name, make_node in candidates:
-    if any(name in active for name in match_names):
-      actions.append(LogInfo(msg=f"Skipping {node_name}: already running on ROS domain."))
-    else:
-      actions.append(make_node())
-  return actions
+  cands = _build_candidates(cfg("ros_params.yaml"), robot_description, fb_p, gr_p, enable_orchestrator, orch_p)
+  return [LogInfo(msg=f"Skipping {n}: already running on ROS domain.") if any(m in active for m in ms) else fn()
+          for ms, n, fn in cands]
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -102,6 +106,11 @@ def generate_launch_description() -> LaunchDescription:
       DeclareLaunchArgument(
           "target_color", default_value="any",
           description="Default block color to track ('any', 'green', 'yellow', 'red', 'blue', 'orange')."),
-      OpaqueFunction(function=lambda _ctx: select_nodes_to_launch(
-          get_package_share_directory("m3pro_manipulator_cpp"), dry_run, default_target_color)),
+      DeclareLaunchArgument(
+          "enable_orchestrator", default_value="false",
+          description="When true, launches the size-ordered multi-object priority queue orchestrator."),
+      OpaqueFunction(function=lambda ctx: select_nodes_to_launch(
+          get_package_share_directory("m3pro_manipulator_cpp"), dry_run, default_target_color,
+          enable_orchestrator=_as_bool(LaunchConfiguration("enable_orchestrator").perform(ctx)),
+          orchestrator_params={"survey_only": _as_bool(dry_run.perform(ctx))})),
   ])
