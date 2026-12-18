@@ -117,12 +117,26 @@ class StartGemmaScriptTests(unittest.TestCase):
             stub.chmod(0o755)
             env = {k: v for k, v in os.environ.items() if not k.startswith("GEMMA_")}
             env["GEMMA_SERVER_BIN"] = str(stub)
-            for bad_args in (["--config"], ["--host", ""], ["--port"]):
+            for bad_args in (["--config"], ["--host", ""], ["--port"], ["--llama-cpp-dir"]):
                 proc = subprocess.run([str(START_SCRIPT), *bad_args], env=env, capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn("ERROR:", proc.stderr)
             passthru = subprocess.run([str(START_SCRIPT), "--", "--offline", "--port", "9999"], env=env, capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(passthru.stdout)[-3:], ["--offline", "--port", "9999"])
+
+    def test_llama_cpp_dir_flag_and_home_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_path = Path(tmp) / "llama.cpp" / "build" / "bin" / "llama-server"
+            bin_path.parent.mkdir(parents=True)
+            bin_path.write_text("#!/usr/bin/env python3\nimport json, os, sys\nprint(json.dumps({'ld': os.environ.get('LD_LIBRARY_PATH', ''), 'argv': sys.argv[1:]}))\n", encoding="utf-8")
+            bin_path.chmod(0o755)
+            base_env = {"PATH": "/usr/bin:/bin", "HOME": tmp}
+            via_flag = subprocess.run([str(START_SCRIPT), "--llama-cpp-dir", str(Path(tmp) / "llama.cpp")], env=base_env, capture_output=True, text=True, check=True)
+            payload_flag = json.loads(via_flag.stdout)
+            self.assertEqual(payload_flag["ld"].split(":")[0], str(bin_path.parent))
+            self.assertEqual(payload_flag["argv"][:2], ["-hf", "ggml-org/gemma-4-12B-it-GGUF:Q4_0"])
+            via_home = subprocess.run([str(START_SCRIPT)], env=base_env, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(via_home.stdout)["ld"].split(":")[0], str(bin_path.parent))
 
 
 class DescribeFrameTests(unittest.TestCase):

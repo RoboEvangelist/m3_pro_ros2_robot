@@ -75,9 +75,10 @@ committed to this repo.
 - A machine capable of running `llama.cpp` with GPU acceleration
   (≥ 12 GB GPU VRAM or ≥ 16 GB unified memory recommended for the 12B `Q4_0`
   model + multimodal projector; uses ~9.5 GB VRAM at 32k context).
-- `llama.cpp` with `llama-server` on `PATH` (for example, symlinked into
-  `~/.local/bin`), built with GPU acceleration (CUDA, Metal, Vulkan, or ROCm)
-  and OpenSSL (`-DLLAMA_OPENSSL=ON`) for `-hf` Hugging Face downloads. See the
+- `llama.cpp` with `llama-server` on `PATH` or built under `~/llama.cpp`
+  (auto-detected in `build/bin/`, `bin/`, or root; or override with
+  `--llama-cpp-dir` / `LLAMA_CPP_DIR`), built with GPU acceleration (CUDA, Metal,
+  Vulkan, or ROCm) and OpenSSL (`-DLLAMA_OPENSSL=ON`) for `-hf` downloads. See the
   [llama.cpp build docs](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
 - Python 3.10 + `PyYAML` (`python3-yaml`, preinstalled on Ubuntu / ROS 2 Humble)
   to load `config/gemma.yaml`.
@@ -152,10 +153,10 @@ python3 gemma_client.py --validate --host 127.0.0.1 --port 8080
 
 `start-gemma.sh` reads launch-invariant model/server defaults from
 `config/gemma.yaml`, accepts CLI launch arguments (`--host`, `--port`,
-`--config <path>`, and `--` to stop wrapper flag parsing) plus optional
-environment overrides (`GEMMA_HF_MODEL`,
+`--llama-cpp-dir <dir>`, `--config <path>`, and `--` to stop wrapper flag
+parsing) plus optional environment overrides (`GEMMA_HF_MODEL`,
 `GEMMA_ALIAS`, `GEMMA_BIND_HOST`, `GEMMA_PORT`, `GEMMA_CTX`, `GEMMA_NGL`,
-`GEMMA_REASONING`, `GEMMA_SERVER_BIN`, `GEMMA_CONFIG`), and forwards extra CLI
+`GEMMA_REASONING`, `GEMMA_SERVER_BIN`, `LLAMA_CPP_DIR`, `GEMMA_CONFIG`), and forwards extra CLI
 flags (such as `--offline`, or `-fa on -ctk q8_0 -ctv q8_0` to reduce KV-cache
 VRAM usage on tighter GPUs).
 

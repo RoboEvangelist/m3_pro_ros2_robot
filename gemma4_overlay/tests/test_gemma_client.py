@@ -258,3 +258,29 @@ class OverlayConfigTests(unittest.TestCase):
             self.assertIn("[start-gemma] ERROR:", err.getvalue())
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(overlay_config.main(["--config", str(Path(tmp) / "missing.yaml")]), 2)
+
+    def test_resolve_llama_cpp_directory_and_home_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "custom_llama"
+            cmake_bin = root / "build" / "bin" / "llama-server"
+            cmake_bin.parent.mkdir(parents=True)
+            cmake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            cmake_bin.chmod(0o755)
+            self.assertEqual(overlay_config.resolve_llama_server_binary("llama-server", llama_cpp_dir=root, environ={}), str(cmake_bin))
+            self.assertEqual(overlay_config.resolve_llama_server_binary("llama-server", environ={"LLAMA_CPP_DIR": str(root), "PATH": "/nonexistent"}), str(cmake_bin))
+            self.assertEqual(overlay_config.resolve_llama_server_binary("~/custom_llama", environ={"HOME": tmp, "PATH": "/nonexistent"}), str(cmake_bin))
+
+            legacy_root = Path(tmp) / "llama.cpp"
+            (legacy_root / "build" / "bin").mkdir(parents=True)
+            legacy_bin = legacy_root / "llama-server"
+            legacy_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            legacy_bin.chmod(0o755)
+            self.assertEqual(overlay_config.resolve_llama_server_binary("llama-server", environ={"HOME": tmp, "PATH": "/nonexistent"}), str(legacy_bin))
+
+            empty_dir = Path(tmp) / "empty"
+            empty_dir.mkdir()
+            for bad_kw in ({"llama_cpp_dir": empty_dir}, {"environ": {"LLAMA_CPP_DIR": "~/missing", "HOME": tmp}}):
+                with self.assertRaises(ValueError):
+                    overlay_config.resolve_llama_server_binary("llama-server", **bad_kw)
+            with self.assertRaises(ValueError):
+                overlay_config.resolve_llama_server_binary(str(empty_dir), environ={})

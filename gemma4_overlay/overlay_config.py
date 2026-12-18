@@ -22,6 +22,7 @@ DEFAULT_SERVER_BIND_HOST = "0.0.0.0"
 DEFAULT_SERVER_PORT = 8080
 DEFAULT_CLIENT_BASE_URL = "http://127.0.0.1:8080"
 
+# Environment-to-server-config overrides (`CLI > env > YAML`).
 _SERVER_ENV_MAP = (
     ("GEMMA_SERVER_BIN", "binary"),
     ("GEMMA_HF_MODEL", "hf_model"),
@@ -29,7 +30,71 @@ _SERVER_ENV_MAP = (
     ("GEMMA_CTX", "context_length"),
     ("GEMMA_NGL", "n_gpu_layers"),
     ("GEMMA_REASONING", "reasoning"),
+    ("LLAMA_CPP_DIR", "llama_cpp_dir"),
 )
+
+
+def _is_executable(path: Path) -> bool:
+    """Return True when path exists as an executable regular file or symlink to one."""
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _home_from_env(env: Mapping[str, str]) -> Path:
+    """Resolve user home directory honoring isolated env overrides for unit tests."""
+    return Path(env["HOME"]).expanduser() if "HOME" in env else Path.home()
+
+
+def _expand_user(raw: str, env: Mapping[str, str]) -> Path:
+    """Expand leading '~' against isolated env['HOME'] rather than mutating os.environ."""
+    if raw == "~" or raw.startswith("~/"):
+        home = _home_from_env(env)
+        return home if raw == "~" else (home / raw[2:])
+    return Path(raw).expanduser()
+
+
+def _find_in_llama_cpp_dir(root: Path, binary_name: str = "llama-server") -> Optional[Path]:
+    """Probe standard llama.cpp CMake and Make build layouts for executable server binary."""
+    base = Path(binary_name).name or "llama-server"
+    for rel in (Path("build") / "bin" / base, Path("bin") / base, Path(base)):
+        cand = root / rel
+        if _is_executable(cand):
+            return cand
+    return None
+
+
+def resolve_llama_server_binary(
+    binary: str,
+    *,
+    llama_cpp_dir: Optional[Union[str, Path]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Resolve executable llama-server from explicit dir, path/dir, PATH, or ~/llama.cpp."""
+    env = os.environ if environ is None else environ
+    bin_str = _require_str(binary, "GEMMA_SERVER_BIN / server.binary")
+    raw_dir = llama_cpp_dir if llama_cpp_dir is not None else env.get("LLAMA_CPP_DIR")
+    if raw_dir is not None:
+        dir_path = _expand_user(_require_str(str(raw_dir), "--llama-cpp-dir / LLAMA_CPP_DIR"), env)
+        found = _find_in_llama_cpp_dir(dir_path, Path(bin_str).name or "llama-server")
+        if found is None:
+            raise ValueError(f"server binary not found in llama.cpp dir: {dir_path}")
+        return str(found)
+    expanded = _expand_user(bin_str, env)
+    if "/" in bin_str or os.sep in bin_str or bin_str.startswith("~") or expanded.is_dir():
+        if expanded.is_dir():
+            found = _find_in_llama_cpp_dir(expanded)
+            if found is None:
+                raise ValueError(f"server binary not found in llama.cpp dir: {expanded}")
+            return str(found)
+        if _is_executable(expanded):
+            return str(expanded)
+        raise ValueError(f"server binary not found: {bin_str}")
+    which_hit = shutil.which(bin_str, path=env["PATH"]) if "PATH" in env else shutil.which(bin_str)
+    if which_hit is not None:
+        return which_hit
+    fallback = _find_in_llama_cpp_dir(_home_from_env(env) / "llama.cpp", bin_str)
+    if fallback is not None:
+        return str(fallback)
+    raise ValueError(f"server binary not found: {bin_str}")
 
 
 def _require_dict(obj: Any, label: str) -> dict:
@@ -88,8 +153,9 @@ def resolve_server_settings(
     *,
     bind_host: Optional[str] = None,
     port: Optional[Union[int, str]] = None,
+    llama_cpp_dir: Optional[Union[str, Path]] = None,
 ) -> dict:
-    """Resolve server settings from gemma.yaml + GEMMA_* env + CLI host/port."""
+    """Resolve server settings from gemma.yaml + GEMMA_* env + CLI host/port/dir."""
     env = os.environ if environ is None else environ
     raw = dict(load_gemma_yaml(config_path=config_path, environ=env)["server"])
     for env_key, cfg_key in _SERVER_ENV_MAP:
@@ -105,6 +171,8 @@ def resolve_server_settings(
 
     eff_host = bind_host if bind_host is not None else (env["GEMMA_BIND_HOST"] if "GEMMA_BIND_HOST" in env else DEFAULT_SERVER_BIND_HOST)
     eff_port = port if port is not None else (env["GEMMA_PORT"] if "GEMMA_PORT" in env else DEFAULT_SERVER_PORT)
+    raw_llama_dir = llama_cpp_dir if llama_cpp_dir is not None else raw.get("llama_cpp_dir")
+    eff_llama_dir = _require_str(str(raw_llama_dir), "--llama-cpp-dir / LLAMA_CPP_DIR") if raw_llama_dir is not None else None
 
     return {
         "binary": _require_str(raw.get("binary"), "GEMMA_SERVER_BIN / server.binary"),
@@ -115,6 +183,7 @@ def resolve_server_settings(
         "context_length": _parse_int(raw.get("context_length"), "GEMMA_CTX / server.context_length", min_value=1),
         "n_gpu_layers": _parse_int(raw.get("n_gpu_layers"), "GEMMA_NGL / server.n_gpu_layers"),
         "reasoning": reasoning,
+        "llama_cpp_dir": eff_llama_dir,
     }
 
 
@@ -149,13 +218,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--config", default=None, help="Path to gemma.yaml override")
     ap.add_argument("--host", default=None, help="Override bind host/IP at launch")
     ap.add_argument("--port", default=None, help="Override bind port at launch")
+    ap.add_argument("--llama-cpp-dir", default=None, help="Override llama.cpp checkout or build root")
     ap.add_argument("--print-server-lines", action="store_true", help="Emit 8 server fields one per line")
     args = ap.parse_args(argv)
     try:
         if args.print_server_lines:
-            cfg = resolve_server_settings(config_path=args.config, bind_host=args.host, port=args.port)
-            if shutil.which(cfg["binary"]) is None:
-                raise ValueError(f"server binary not found: {cfg['binary']}")
+            cfg = resolve_server_settings(
+                config_path=args.config, bind_host=args.host, port=args.port,
+                llama_cpp_dir=args.llama_cpp_dir,
+            )
+            cfg["binary"] = resolve_llama_server_binary(
+                cfg["binary"], llama_cpp_dir=cfg.get("llama_cpp_dir"), environ=os.environ,
+            )
             # Keep order synced with start-gemma.sh mapfile indices 0..7.
             for key in ("binary", "hf_model", "alias", "bind_host", "port", "context_length", "n_gpu_layers", "reasoning"):
                 print(cfg[key])
