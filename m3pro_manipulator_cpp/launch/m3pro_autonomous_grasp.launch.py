@@ -23,108 +23,76 @@ def _load_workstation_module(launch_dir: str):
   return mod
 
 
+_REMOTE_FB = {"arm6_topic": "/m3pro/remote_arm6_joints", "arm1_topic": "/m3pro/remote_arm_joint"}
+_REMOTE_GRASP = {
+    "pointcloud_topic": "/m3pro/workspace_points", "fallback_pointcloud_topic": "",
+    "enable_image_subscription": False, "arm6_topic": "/m3pro/remote_arm6_joints",
+    "arm1_topic": "/m3pro/remote_arm_joint", "cmd_vel_topic": "/m3pro/remote_cmd_vel",
+    "battery_topic": "/m3pro/battery",
+}
+_LAUNCH_ARGS = (
+    ("dry_run", "true", "When true, detects and plans IK/approach without moving hardware."),
+    ("target_prompt", "", "Natural-language grasp prompt auto-published after bringup ready."),
+    ("target_color", "any", "Default color fallback ('any', 'red', 'blue', 'green', 'yellow', 'orange')."),
+    ("robot_ssh", EnvironmentVariable("M3PRO_ROBOT_SSH", default_value=""), "SSH target (user@host) for streamed Jetson bringup."),
+    ("enable_yoloworld", "true", "When true, runs the configured 2D detector backend on the robot."),
+    ("detector_backend", "yoloworld", "Swappable 2D detector backend ('yoloworld', 'rtdetr', 'yolo', 'hsv')."),
+    ("detector_weights", DEFAULT_WEIGHTS, "Local model weights path on the robot for the selected 2D detector."),
+    ("pointcloud_backend", "grid_euclidean", "Swappable C++ 3D pointcloud detector ('grid_euclidean' or 'euclidean_3d')."),
+    ("auto_home_on_start", "true", "Move physical arm once to init observation pose before prompting."),
+    ("enable_orchestrator", "true", "Run size-ordered biggest-first multi-object orchestrator."),
+    ("size_metric", "bbox_volume", "Object size metric ('bbox_volume', 'footprint_area', 'max_span')."),
+    ("scheduler_type", "priority_queue", "Target ordering scheduler strategy ('priority_queue')."),
+    ("max_objects", "4", "Maximum objects picked in one orchestrated mission."),
+)
+
+
 def select_autonomous_nodes(
-    pkg_share: str,
-    dry_run,
-    target_color,
-    target_prompt,
-    robot_ssh,
-    enable_yoloworld,
-    yoloworld_weights,
-    auto_home_on_start,
-    detector_backend="yoloworld",
-    pointcloud_backend="grid_euclidean",
-    use_remote_relay: bool = False,
-    running_nodes: set[str] | None = None,
+    pkg_share: str, dry_run, target_color, target_prompt, robot_ssh, enable_yoloworld,
+    yoloworld_weights, auto_home_on_start, detector_backend="yoloworld",
+    pointcloud_backend="grid_euclidean", use_remote_relay: bool = False,
+    running_nodes: set[str] | None = None, enable_orchestrator: bool = False,
+    size_metric: str = "bbox_volume", scheduler_type: str = "priority_queue",
+    max_objects: int = 4,
 ) -> list:
   """Combine deduplicated workstation C++ nodes with optional streamed robot bringup."""
   ws_mod = _load_workstation_module(os.path.join(pkg_share, "launch"))
   active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
-  extra_grasp = {"pointcloud_backend": pointcloud_backend}
-  extra_feedback = None
-  if use_remote_relay:
-    extra_feedback = {
-        "arm6_topic": "/m3pro/remote_arm6_joints",
-        "arm1_topic": "/m3pro/remote_arm_joint",
-    }
-    extra_grasp.update({
-        "pointcloud_topic": "/m3pro/workspace_points",
-        "fallback_pointcloud_topic": "",
-        "enable_image_subscription": False,
-        "arm6_topic": "/m3pro/remote_arm6_joints",
-        "arm1_topic": "/m3pro/remote_arm_joint",
-        "cmd_vel_topic": "/m3pro/remote_cmd_vel",
-        "battery_topic": "/m3pro/battery",
-    })
+  extra_grasp = {"pointcloud_backend": pointcloud_backend, **(_REMOTE_GRASP if use_remote_relay else {})}
+  orch_on = ws_mod._as_bool(enable_orchestrator)
+  orch_params = {"survey_only": ws_mod._as_bool(dry_run), "size_metric": str(size_metric),
+                 "scheduler_type": str(scheduler_type), "max_objects": int(max_objects)} if orch_on else None
+  if orch_params is not None and use_remote_relay:
+    orch_params["cmd_vel_topic"] = "/m3pro/remote_cmd_vel"
+  eff_prompt = "orchestrate" if (orch_on and not str(target_prompt).strip()) else target_prompt
   actions = ws_mod.select_nodes_to_launch(
-      pkg_share, dry_run, target_color, running_nodes=active,
-      extra_grasp_params=extra_grasp, extra_feedback_params=extra_feedback)
+      pkg_share, dry_run, target_color, running_nodes=active, extra_grasp_params=extra_grasp,
+      extra_feedback_params=_REMOTE_FB if use_remote_relay else None,
+      enable_orchestrator=orch_on, orchestrator_params=orch_params)
   if "/m3pro_robot_bringup" in active:
     actions.append(LogInfo(msg="Skipping m3pro_robot_bringup: already running on ROS domain."))
   else:
     actions.append(Node(
-        package="m3pro_manipulator_cpp",
-        executable="m3pro_robot_bringup.py",
-        name="m3pro_robot_bringup",
-        output="screen",
-        parameters=[{
-            "robot_ssh": robot_ssh,
-            "enable_yoloworld": enable_yoloworld,
-            "detector_backend": detector_backend,
-            "detector_weights": yoloworld_weights,
-            "yoloworld_weights": yoloworld_weights,
-            "target_prompt": target_prompt,
-            "dry_run": dry_run,
-            "auto_home_on_start": auto_home_on_start,
-            "arm6_topic": "/m3pro/remote_arm6_joints" if use_remote_relay else "/arm6_joints",
-        }],
-    ))
+        package="m3pro_manipulator_cpp", executable="m3pro_robot_bringup.py",
+        name="m3pro_robot_bringup", output="screen",
+        parameters=[{"robot_ssh": robot_ssh, "enable_yoloworld": enable_yoloworld,
+                     "detector_backend": detector_backend, "detector_weights": yoloworld_weights,
+                     "yoloworld_weights": yoloworld_weights, "target_prompt": eff_prompt,
+                     "dry_run": dry_run, "auto_home_on_start": auto_home_on_start,
+                     "arm6_topic": "/m3pro/remote_arm6_joints" if use_remote_relay else "/arm6_joints"}]))
   return actions
 
 
 def generate_launch_description() -> LaunchDescription:
-  args = [
-      DeclareLaunchArgument(
-          "dry_run", default_value="true",
-          description="When true, detects and plans IK/approach without moving hardware."),
-      DeclareLaunchArgument(
-          "target_prompt", default_value="",
-          description="Natural-language grasp prompt auto-published after bringup ready."),
-      DeclareLaunchArgument(
-          "target_color", default_value="any",
-          description="Default color fallback ('any', 'red', 'blue', 'green', 'yellow', 'orange')."),
-      DeclareLaunchArgument(
-          "robot_ssh", default_value=EnvironmentVariable("M3PRO_ROBOT_SSH", default_value=""),
-          description="SSH target (user@host) for streamed Jetson camera/power/detector bringup."),
-      DeclareLaunchArgument(
-          "enable_yoloworld", default_value="true",
-          description="When true, runs the configured 2D detector backend on the robot."),
-      DeclareLaunchArgument(
-          "detector_backend", default_value="yoloworld",
-          description="Swappable 2D detector backend ('yoloworld', 'rtdetr', 'yolo', 'hsv')."),
-      DeclareLaunchArgument(
-          "detector_weights", default_value=DEFAULT_WEIGHTS,
-          description="Local model weights path on the robot for the selected 2D detector."),
-      DeclareLaunchArgument(
-          "pointcloud_backend", default_value="grid_euclidean",
-          description="Swappable C++ 3D pointcloud detector ('grid_euclidean' or 'euclidean_3d')."),
-      DeclareLaunchArgument(
-          "auto_home_on_start", default_value="true",
-          description="Move physical arm once to init observation pose before prompting."),
-  ]
+  args = [DeclareLaunchArgument(n, default_value=d, description=desc) for n, d, desc in _LAUNCH_ARGS]
   def _launch(ctx):
-    ssh_val = LaunchConfiguration("robot_ssh").perform(ctx).strip()
+    lc = lambda k: LaunchConfiguration(k).perform(ctx)
     return select_autonomous_nodes(
-        get_package_share_directory("m3pro_manipulator_cpp"),
-        LaunchConfiguration("dry_run"),
-        LaunchConfiguration("target_color"),
-        LaunchConfiguration("target_prompt"),
-        LaunchConfiguration("robot_ssh"),
-        LaunchConfiguration("enable_yoloworld"),
-        LaunchConfiguration("detector_weights"),
-        LaunchConfiguration("auto_home_on_start"),
+        get_package_share_directory("m3pro_manipulator_cpp"), lc("dry_run"), LaunchConfiguration("target_color"),
+        lc("target_prompt"), LaunchConfiguration("robot_ssh"), LaunchConfiguration("enable_yoloworld"),
+        LaunchConfiguration("detector_weights"), LaunchConfiguration("auto_home_on_start"),
         detector_backend=LaunchConfiguration("detector_backend"),
         pointcloud_backend=LaunchConfiguration("pointcloud_backend"),
-        use_remote_relay=bool(ssh_val),
-    )
+        use_remote_relay=bool(lc("robot_ssh").strip()), enable_orchestrator=lc("enable_orchestrator"),
+        size_metric=lc("size_metric"), scheduler_type=lc("scheduler_type"), max_objects=int(lc("max_objects")))
   return LaunchDescription([*args, OpaqueFunction(function=_launch)])

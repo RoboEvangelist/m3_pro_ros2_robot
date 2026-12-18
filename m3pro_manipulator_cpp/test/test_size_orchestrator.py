@@ -2,6 +2,7 @@
 """Unit tests for size metrics, world catalog, and Max-Heap priority scheduler."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from rclpy.parameter import Parameter
 from std_msgs.msg import String
 PKG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_ROOT / "scripts"))
+import m3pro_metrics_logger as ML
 import m3pro_size_orchestrator as SO
 import m3pro_size_scheduler as SS
 
@@ -144,6 +146,31 @@ class TestSizeScheduler(unittest.TestCase):
     self.assertTrue(state["ret_vel"] and not state["bad_vel"])
     self.assertEqual(state["statuses"][-1]["phase"], "COMPLETED")
     self.assertEqual((state["statuses"][-1]["picked_count"], state["statuses"][-1]["remaining_count"]), (4, 0))
+
+  def test_launch_wiring_dedup_and_metrics_recall_sync(self) -> None:
+    spec = importlib.util.spec_from_file_location("m3pro_auto_launch", PKG_ROOT / "launch" / "m3pro_autonomous_grasp.launch.py")
+    assert spec is not None and spec.loader is not None
+    al = importlib.util.module_from_spec(spec); spec.loader.exec_module(al)
+    acts = al.select_autonomous_nodes(str(PKG_ROOT), "false", "any", "", "", "true", al.DEFAULT_WEIGHTS, "true",
+                                      enable_orchestrator=True, max_objects=4, running_nodes=set())
+    nodes = {a._Node__node_name: a for a in acts if type(a).__name__ == "Node"}
+    self.assertIn("m3pro_size_orchestrator", nodes)
+    self.assertEqual(len(nodes), 6)
+    kstr = lambda k: "".join(getattr(x, "text", str(x)) for x in (k if isinstance(k, tuple) else (k,)))
+    vval = lambda v: ("".join(getattr(x, "text", str(x)) for x in v) if isinstance(v, tuple) else v)
+    grasp_p = {kstr(k): (vval(v) if not isinstance(vval(v), str) else vval(v).lower() == "true")
+               for d in nodes["m3pro_block_grasp_node"]._Node__parameters if isinstance(d, dict) for k, v in d.items()}
+    self.assertIs(grasp_p.get("allow_corner_autostart"), False)
+    acts_dedup = al.select_autonomous_nodes(str(PKG_ROOT), "false", "any", "", "", "true", al.DEFAULT_WEIGHTS, "true",
+                                            enable_orchestrator=True, running_nodes={"/m3pro_size_orchestrator"})
+    self.assertEqual([a._Node__node_name for a in acts_dedup if type(a).__name__ == "Node"].count("m3pro_size_orchestrator"), 0)
+    eng = ML.MissionMetricsEngine()
+    eng.on_orchestrator_status({"detected_count": 4})
+    eng.on_grasp_status({"trace_id": 1, "plan_seq": 1, "conf": 0.9, "target_xyz": [0.3, 0.0, 0.03]}, 1.0)
+    eng.on_grasp_status({"trace_id": 1, "state": "SUCCEEDED", "outcome": "PICKED"}, 1.5)
+    qr = eng.snapshot(1.5)["quality_and_repeatability"]
+    self.assertEqual(qr["expected_objects"], 4)
+    self.assertAlmostEqual(qr["detection_recall"], 0.25)
 
 if __name__ == "__main__":
   unittest.main()
