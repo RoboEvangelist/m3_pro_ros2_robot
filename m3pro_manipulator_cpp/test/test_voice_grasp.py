@@ -196,6 +196,26 @@ class SshCdrTransportTest(unittest.TestCase):
     self.assertNotIn("@", script)
     self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", script))
 
+  def test_autonomous_launch_enable_voice_and_dedup(self) -> None:
+    pkg_dir = os.path.dirname(SCRIPTS_DIR)
+    al = _load_mod("m3pro_autonomous_grasp", os.path.join(pkg_dir, "launch", "m3pro_autonomous_grasp.launch.py"))
+    acts = al.select_autonomous_nodes(
+        pkg_dir, False, "any", "", "<user>@<host>", True, al.DEFAULT_WEIGHTS, True,
+        use_remote_relay=True, enable_voice=True, enable_orchestrator=False,
+        use_ssh_cdr_bridge=True, running_nodes=set())
+    names = [getattr(a, "_Node__node_name", None) for a in acts if type(a).__name__ == "Node"]
+    self.assertIn("m3pro_voice_grasp_node", names)
+    import yaml
+    v_node = [a for a in acts if getattr(a, "_Node__node_name", None) == "m3pro_voice_grasp_node"][0]
+    flat = lambda x: "".join(getattr(t, "text", str(t)) for t in x) if isinstance(x, tuple) else x
+    pd = {flat(k): yaml.safe_load(flat(v)) if isinstance(flat(v), str) else flat(v)
+          for e in v_node._Node__parameters if isinstance(e, dict) for k, v in e.items()}
+    self.assertEqual(pd.get("image_topic"), "/m3pro/voice_rgb_image")
+    dedup = al.select_autonomous_nodes(
+        pkg_dir, False, "any", "", "<user>@<host>", True, al.DEFAULT_WEIGHTS, True,
+        use_remote_relay=True, enable_voice=True, running_nodes={"/m3pro_voice_grasp_node"})
+    self.assertFalse(any(getattr(a, "_Node__node_name", None) == "m3pro_voice_grasp_node" for a in dedup))
+
 
 if __name__ == "__main__":
   unittest.main()

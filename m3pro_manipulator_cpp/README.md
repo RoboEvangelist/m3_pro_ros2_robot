@@ -78,6 +78,9 @@ ros2 launch m3pro_manipulator_cpp m3pro_workstation.launch.py dry_run:=false ena
 
 # 4) Single-target open-vocabulary prompt mode (swappable detector/pointcloud backends):
 ros2 launch m3pro_manipulator_cpp m3pro_autonomous_grasp.launch.py dry_run:=false enable_orchestrator:=false detector_backend:=yoloworld pointcloud_backend:=grid_euclidean target_prompt:="green block"
+
+# 5) Voice-driven Gemma 4 + YOLO-World + RGB-D grasp + Piper TTS (start ./gemma4_overlay/start-gemma.sh first):
+ROS_LOCALHOST_ONLY=1 ros2 launch m3pro_manipulator_cpp m3pro_autonomous_grasp.launch.py dry_run:=true enable_voice:=true enable_orchestrator:=false use_ssh_cdr_bridge:=true
 ```
 Inspect live telemetry, send runtime `/grasp_prompt` orchestration commands (`orchestrate`,
 `survey`, `pick_xy:<x>,<y>`, `place_xy:<x>,<y>,<z>`, `abort`), and read single-JSON metrics:
