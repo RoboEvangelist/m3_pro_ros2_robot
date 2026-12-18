@@ -40,6 +40,9 @@ class IMetricCollector(ABC):
   def on_peripheral_intrusion(self, msg: dict) -> None:
     """Consume one peripheral LiDAR or external safety event payload."""
 
+  def on_orchestrator_status(self, msg: dict) -> None:
+    """Consume one parsed /m3pro/orchestrator_status payload."""
+
   @abstractmethod
   def snapshot(self) -> dict:
     """Serialize current collector metrics into JSON-safe types."""
@@ -141,6 +144,9 @@ class QualityAndRepeatabilityCollector(IMetricCollector):
   @property
   def section_name(self) -> str:
     return "quality_and_repeatability"
+
+  def on_orchestrator_status(self, msg: dict) -> None:
+    self._expected = max(self._expected, max(0, int(msg.get("detected_count", 0))))
 
   def _record_distinct_xy(self, msg: dict) -> None:
     xyz = msg.get("target_xyz")

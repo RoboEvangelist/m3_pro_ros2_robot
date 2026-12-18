@@ -109,7 +109,7 @@ class SizeOrchestratorNode(Node):
       if self._phase == "RETURN_SURVEY":
         self._cmd_pub.publish(Twist())
       self._active_obj, self._phase = None, "ABORTED"
-    elif ("orchestrate" in txt or txt == "start") and self._phase in ("WAIT_START", "COMPLETED", "ABORTED"):
+    elif ("orchestrate" in txt or txt == "start") and (self._phase in ("WAIT_START", "COMPLETED", "ABORTED") or self._survey_frames == 0):
       self._start_mission()
 
   def _on_clusters(self, msg: String) -> None:

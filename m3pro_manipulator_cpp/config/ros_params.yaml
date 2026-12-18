@@ -15,6 +15,7 @@ m3pro_block_grasp_node:
   ros__parameters:
     dry_run: true
     enable_image_subscription: true
+    allow_corner_autostart: true
     pointcloud_backend: ""
     default_target_color: "any"
     control_tick_ms: 50
@@ -39,6 +40,7 @@ m3pro_block_grasp_node:
     rail_voltage_topic: "/m3pro/rail_voltage_v"
     soc_current_topic: "/m3pro/soc_current_a"
     battery_topic: "/battery"
+    scene_clusters_topic: "/m3pro/scene_clusters"
 
 m3pro_power_monitor:
   ros__parameters:
@@ -64,7 +66,44 @@ m3pro_metrics_logger:
     metrics_topic: "/m3pro/mission_metrics"
     detector_status_topic: "/m3pro/detector_2d_status"
     peripheral_intrusion_topic: "/m3pro/peripheral_intrusion"
+    orchestrator_status_topic: "/m3pro/orchestrator_status"
     rail_voltage_topic: "/m3pro/rail_voltage_v"
     soc_current_topic: "/m3pro/soc_current_a"
     gripper_load_topic: "/m3pro/gripper_load_amps"
     battery_topic: "/battery"
+
+m3pro_size_orchestrator:
+  ros__parameters:
+    auto_start: true
+    survey_only: false
+    scheduler_type: "priority_queue"
+    size_metric: "bbox_volume"
+    min_height_m: 0.010
+    max_objects: 4
+    max_graspable_width_m: 0.060
+    merge_radius_m: 0.065
+    exclusion_radius_m: 0.075
+    min_confirm_hits: 2
+    survey_min_frames: 3
+    survey_duration_sec: 1.2
+    resurvey_duration_sec: 0.8
+    pick_timeout_sec: 35.0
+    place_timeout_sec: 18.0
+    max_retries_per_object: 1
+    return_to_origin: true
+    return_kp_lin: 0.9
+    return_kp_yaw: 1.4
+    return_max_v_mps: 0.08
+    return_max_w_rps: 0.35
+    return_xy_tol_m: 0.025
+    return_yaw_tol_rad: 0.06
+    return_timeout_sec: 8.0
+    tick_period_sec: 0.10
+    ema_alpha: 0.45
+    place_slots_flat_m: [0.145, 0.165, 0.032, 0.105, 0.190, 0.032, 0.180, 0.130, 0.032, 0.210, -0.075, 0.028]
+    scene_clusters_topic: "/m3pro/scene_clusters"
+    grasp_status_topic: "/m3pro/grasp_status"
+    prompt_topic: "/grasp_prompt"
+    odom_topic: "/odom"
+    cmd_vel_topic: "/cmd_vel"
+    orchestrator_status_topic: "/m3pro/orchestrator_status"

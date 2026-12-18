@@ -115,6 +115,10 @@ class MissionMetricsEngine:
     for col in self._collectors:
       col.on_peripheral_intrusion(msg)
 
+  def on_orchestrator_status(self, msg: dict) -> None:
+    for col in self._collectors:
+      col.on_orchestrator_status(msg)
+
   @staticmethod
   def binary_shannon_entropy(p: float) -> float:
     if not math.isfinite(p) or p <= _ENTROPY_EPS or p >= 1.0 - _ENTROPY_EPS:
@@ -226,6 +230,7 @@ class MetricsLoggerNode(Node):
     self.create_subscription(String, str(p("status_topic", "/m3pro/grasp_status")), self._on_status, 10)
     self.create_subscription(String, str(p("detector_status_topic", "/m3pro/detector_2d_status")), self._on_det_status, 10)
     self.create_subscription(String, str(p("peripheral_intrusion_topic", "/m3pro/peripheral_intrusion")), self._on_intrusion, 10)
+    self.create_subscription(String, str(p("orchestrator_status_topic", "/m3pro/orchestrator_status")), self._on_orch_status, 10)
     self.create_subscription(Float32, str(p("soc_current_topic", "/m3pro/soc_current_a")), self._on_soc, 10)
     self.create_subscription(Float32, str(p("gripper_load_topic", "/m3pro/gripper_load_amps")), self._on_load, 10)
     self.create_subscription(Float32, str(p("rail_voltage_topic", "/m3pro/rail_voltage_v")), self._on_rail, 10)
@@ -259,6 +264,13 @@ class MetricsLoggerNode(Node):
   def _on_intrusion(self, msg: String) -> None:
     try:
       self._engine.on_peripheral_intrusion(json.loads(msg.data))
+      self._dirty = True
+    except ValueError:
+      pass
+
+  def _on_orch_status(self, msg: String) -> None:
+    try:
+      self._engine.on_orchestrator_status(json.loads(msg.data))
       self._dirty = True
     except ValueError:
       pass
