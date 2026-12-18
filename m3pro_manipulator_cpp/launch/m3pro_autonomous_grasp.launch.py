@@ -60,8 +60,9 @@ def select_autonomous_nodes(
   active = ws_mod._query_running_nodes() if running_nodes is None else running_nodes
   extra_grasp = {"pointcloud_backend": pointcloud_backend, **(_REMOTE_GRASP if use_remote_relay else {})}
   orch_on = ws_mod._as_bool(enable_orchestrator)
-  orch_params = {"survey_only": ws_mod._as_bool(dry_run), "size_metric": str(size_metric),
-                 "scheduler_type": str(scheduler_type), "max_objects": int(max_objects)} if orch_on else None
+  orch_params = {"auto_start": ("/m3pro_robot_bringup" in active), "survey_only": ws_mod._as_bool(dry_run),
+                 "size_metric": str(size_metric), "scheduler_type": str(scheduler_type),
+                 "max_objects": int(max_objects)} if orch_on else None
   if orch_params is not None and use_remote_relay:
     orch_params["cmd_vel_topic"] = "/m3pro/remote_cmd_vel"
   eff_prompt = "orchestrate" if (orch_on and not str(target_prompt).strip()) else target_prompt
@@ -87,8 +88,9 @@ def generate_launch_description() -> LaunchDescription:
   args = [DeclareLaunchArgument(n, default_value=d, description=desc) for n, d, desc in _LAUNCH_ARGS]
   def _launch(ctx):
     lc = lambda k: LaunchConfiguration(k).perform(ctx)
+    dry_b = lc("dry_run").strip().lower() in ("1", "true", "yes")
     return select_autonomous_nodes(
-        get_package_share_directory("m3pro_manipulator_cpp"), lc("dry_run"), LaunchConfiguration("target_color"),
+        get_package_share_directory("m3pro_manipulator_cpp"), dry_b, LaunchConfiguration("target_color"),
         lc("target_prompt"), LaunchConfiguration("robot_ssh"), LaunchConfiguration("enable_yoloworld"),
         LaunchConfiguration("detector_weights"), LaunchConfiguration("auto_home_on_start"),
         detector_backend=LaunchConfiguration("detector_backend"),

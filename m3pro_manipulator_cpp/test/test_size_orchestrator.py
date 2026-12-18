@@ -151,7 +151,7 @@ class TestSizeScheduler(unittest.TestCase):
     spec = importlib.util.spec_from_file_location("m3pro_auto_launch", PKG_ROOT / "launch" / "m3pro_autonomous_grasp.launch.py")
     assert spec is not None and spec.loader is not None
     al = importlib.util.module_from_spec(spec); spec.loader.exec_module(al)
-    acts = al.select_autonomous_nodes(str(PKG_ROOT), "false", "any", "", "", "true", al.DEFAULT_WEIGHTS, "true",
+    acts = al.select_autonomous_nodes(str(PKG_ROOT), False, "any", "", "", "true", al.DEFAULT_WEIGHTS, "true",
                                       enable_orchestrator=True, max_objects=4, running_nodes=set())
     nodes = {a._Node__node_name: a for a in acts if type(a).__name__ == "Node"}
     self.assertIn("m3pro_size_orchestrator", nodes)
@@ -161,6 +161,7 @@ class TestSizeScheduler(unittest.TestCase):
     grasp_p = {kstr(k): (vval(v) if not isinstance(vval(v), str) else vval(v).lower() == "true")
                for d in nodes["m3pro_block_grasp_node"]._Node__parameters if isinstance(d, dict) for k, v in d.items()}
     self.assertIs(grasp_p.get("allow_corner_autostart"), False)
+    self.assertIs(grasp_p.get("dry_run"), False)
     acts_dedup = al.select_autonomous_nodes(str(PKG_ROOT), "false", "any", "", "", "true", al.DEFAULT_WEIGHTS, "true",
                                             enable_orchestrator=True, running_nodes={"/m3pro_size_orchestrator"})
     self.assertEqual([a._Node__node_name for a in acts_dedup if type(a).__name__ == "Node"].count("m3pro_size_orchestrator"), 0)
