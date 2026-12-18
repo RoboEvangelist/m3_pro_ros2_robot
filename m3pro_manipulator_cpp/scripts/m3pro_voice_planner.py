@@ -117,3 +117,67 @@ def fallback_parse_utterance(utterance: str) -> VoiceDecision:
     return VoiceDecision("pick_target", q, f"Okay, picking up the {q}.")
   return VoiceDecision("chat", "", "The local language model is unavailable right now.")
 
+
+def _extract_json_dict(raw_text: str) -> Optional[dict]:
+  """Extract JSON object from plain or fenced llama.cpp completion text."""
+  cleaned = raw_text.strip()
+  if "```" in cleaned:
+    parts = cleaned.split("```")
+    cleaned = parts[1][4:].strip() if len(parts) > 1 and parts[1].startswith("json") else (parts[1].strip() if len(parts) > 1 else cleaned)
+  match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+  if not match:
+    return None
+  try:
+    obj = json.loads(match.group(0))
+    return obj if isinstance(obj, dict) else None
+  except ValueError:
+    return None
+
+
+class GemmaVoicePlanner(IVoicePlanner):
+  """Multimodal voice planner backed by local llama.cpp OpenAI /v1/chat/completions."""
+
+  def __init__(
+      self, base_url: Optional[str] = None, model: Optional[str] = None,
+      timeout_sec: float = 30.0, temperature: float = 0.1, max_tokens: int = 160,
+      transport: Optional[Callable] = None,
+  ) -> None:
+    self._base_url = (base_url or os.environ.get("GEMMA_API_URL") or "http://127.0.0.1:8080").rstrip("/")
+    self._model = model or os.environ.get("GEMMA_MODEL") or "local-gemma"
+    self._timeout_sec, self._temp, self._max_tokens = float(timeout_sec), float(temperature), int(max_tokens)
+    self._transport = transport or urlopen
+
+  def plan(self, utterance: str, image_png_bytes: Optional[bytes] = None) -> VoiceDecision:
+    """Resolve spoken command + optional camera snapshot into structured VoiceDecision."""
+    stop = check_immediate_stop(utterance)
+    if stop is not None:
+      return stop
+    t0 = time.monotonic()
+    user_content: object = utterance
+    used_vision = bool(image_png_bytes)
+    if image_png_bytes:
+      b64 = base64.b64encode(image_png_bytes).decode("ascii")
+      user_content = [{"type": "text", "text": utterance},
+                      {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]
+    payload = {"model": self._model, "temperature": self._temp, "max_tokens": self._max_tokens, "stream": False,
+               "messages": [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": user_content}]}
+    try:
+      req = Request(self._base_url + "/v1/chat/completions", data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+      with self._transport(req, timeout=self._timeout_sec) as resp:
+        raw_content = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
+    except Exception:
+      return fallback_parse_utterance(utterance)
+    parsed = _extract_json_dict(str(raw_content))
+    if parsed is None:
+      return fallback_parse_utterance(utterance)
+    intent = str(parsed.get("intent", "chat")).strip()
+    if intent not in _VALID_INTENTS:
+      intent = "chat"
+    query = clean_detector_query(str(parsed.get("target_query", "")))
+    if intent == "pick_target" and not query:
+      query = clean_detector_query(utterance) or "object"
+    reply = str(parsed.get("spoken_reply", "")).strip() or f"Okay, {intent.replace('_', ' ')}."
+    return VoiceDecision(intent, query, reply, used_vision=used_vision, latency_ms=(time.monotonic() - t0) * 1000.0)
+
+

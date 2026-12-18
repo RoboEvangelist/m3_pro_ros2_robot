@@ -51,6 +51,23 @@ class VoicePlannerTest(unittest.TestCase):
     self.assertEqual(VP.fallback_parse_utterance("put down").intent, "place")
     self.assertEqual(VP.fallback_parse_utterance("what color is the sky").intent, "chat")
 
+  def test_gemma_voice_planner_multimodal_and_fallback(self) -> None:
+    seen = []
+    def fake_ok(req, timeout=30.0):
+      seen.append(json.loads(req.data.decode("utf-8")))
+      body = {"choices": [{"message": {"content": "```json\n{\"intent\":\"pick_target\",\"target_query\":\"the green block please\",\"spoken_reply\":\"Picking up the green block.\"}\n```"}}]}
+      return _FakeHttpResp(json.dumps(body).encode("utf-8"))
+
+    planner = VP.GemmaVoicePlanner(base_url="http://127.0.0.1:8080", transport=fake_ok)
+    dec = planner.plan("Pick up the green toy in front of you", image_png_bytes=b"\x89PNGfake")
+    self.assertEqual((dec.intent, dec.target_query, dec.used_vision), ("pick_target", "green block", True))
+    self.assertIn("image_url", seen[0]["messages"][1]["content"][1])
+    self.assertEqual(planner.plan("stop!").intent, "abort")
+    self.assertEqual(len(seen), 1)
+    bad = VP.GemmaVoicePlanner(transport=lambda *_a, **_kw: (_ for _ in ()).throw(OSError("down")))
+    self.assertEqual(bad.plan("pick the yellow cup over there").target_query, "yellow cup")
+    self.assertEqual(bad.plan("hello").intent, "chat")
+
 
 if __name__ == "__main__":
   unittest.main()
