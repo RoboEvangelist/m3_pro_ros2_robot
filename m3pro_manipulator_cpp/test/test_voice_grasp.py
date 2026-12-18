@@ -9,6 +9,13 @@ import os
 import sys
 import unittest
 
+os.environ.setdefault("ROS_DOMAIN_ID", "98")
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
+from sensor_msgs.msg import Image
+from std_msgs.msg import String
+
 SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 
 
@@ -22,6 +29,7 @@ def _load_mod(name: str, path: str):
 
 
 VP = _load_mod("m3pro_voice_planner", os.path.join(SCRIPTS_DIR, "m3pro_voice_planner.py"))
+VN = _load_mod("m3pro_voice_grasp_node", os.path.join(SCRIPTS_DIR, "m3pro_voice_grasp_node.py"))
 
 
 class _FakeHttpResp(io.BytesIO):
@@ -67,6 +75,45 @@ class VoicePlannerTest(unittest.TestCase):
     bad = VP.GemmaVoicePlanner(transport=lambda *_a, **_kw: (_ for _ in ()).throw(OSError("down")))
     self.assertEqual(bad.plan("pick the yellow cup over there").target_query, "yellow cup")
     self.assertEqual(bad.plan("hello").intent, "chat")
+
+
+class VoiceGraspNodeRosTest(unittest.TestCase):
+  def test_chat_pick_and_sync_stop(self) -> None:
+    rclpy.init()
+    calls = []
+    class FakePlanner(VP.IVoicePlanner):
+      def plan(self, utt, png=None):
+        calls.append((utt, bool(png)))
+        if "green" in utt:
+          return VP.VoiceDecision("pick_target", "green toy", "Picking the green toy.", bool(png))
+        return VP.VoiceDecision("chat", "", "I see a green toy.", bool(png))
+
+    node = VN.VoiceGraspNode(planner=FakePlanner(), parameter_overrides=[Parameter("dry_run", Parameter.Type.BOOL, False)])
+    obs = rclpy.create_node("voice_test_obs")
+    got = {"prompt": [], "tts": []}
+    obs.create_subscription(String, "/grasp_prompt", lambda m: got["prompt"].append(m.data), 10)
+    obs.create_subscription(String, "/m3pro/tts_say", lambda m: got["tts"].append(m.data), 10)
+    ex = SingleThreadedExecutor()
+    ex.add_node(node); ex.add_node(obs)
+    img = Image(); img.width, img.height, img.step, img.encoding = 4, 2, 12, "bgr8"; img.data = bytes(24)
+    node._on_image(img)
+    node._on_asr(String(data="what do you see"))
+    for _ in range(30):
+      ex.spin_once(timeout_sec=0.02)
+      if got["tts"]: break
+    self.assertEqual(got["prompt"], [])
+    node._on_asr(String(data="pick up the green toy"))
+    node._on_asr(String(data="error"))
+    for _ in range(30):
+      ex.spin_once(timeout_sec=0.02)
+      if got["prompt"] and len(got["tts"]) >= 2: break
+    node._on_asr(String(data="stop now"))
+    for _ in range(10):
+      ex.spin_once(timeout_sec=0.02)
+      if "abort" in got["prompt"]: break
+    self.assertEqual(got["prompt"], ["green toy", "abort"])
+    self.assertTrue(all(v for _, v in calls))
+    ex.shutdown(); obs.destroy_node(); node.destroy_node(); rclpy.shutdown()
 
 
 if __name__ == "__main__":

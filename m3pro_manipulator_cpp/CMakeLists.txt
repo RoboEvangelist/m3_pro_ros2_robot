@@ -107,6 +107,8 @@ install(PROGRAMS
   scripts/m3pro_robot_bringup.py
   scripts/m3pro_size_scheduler.py
   scripts/m3pro_size_orchestrator.py
+  scripts/m3pro_voice_planner.py
+  scripts/m3pro_voice_grasp_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
@@ -170,6 +172,10 @@ if(BUILD_TESTING)
   add_test(
     NAME test_size_orchestrator
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_size_orchestrator.py"
+  )
+  add_test(
+    NAME test_voice_grasp
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_voice_grasp.py"
   )
 endif()
 
