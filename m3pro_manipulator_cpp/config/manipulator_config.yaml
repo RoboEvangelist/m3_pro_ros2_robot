@@ -143,15 +143,15 @@ pointcloud:
   backend: "grid_euclidean"
   enabled: true
   sample_stride: 2
-  min_cluster_points: 12
+  min_cluster_points: 8
   grid_cell_size_m: 0.012
   cluster_radius_m: 0.028
   min_x_base_m: 0.10
   max_x_base_m: 0.86
   max_abs_y_base_m: 0.38
-  min_object_height_m: 0.020
+  min_object_height_m: 0.013
   max_object_height_m: 0.160
-  max_cluster_extent_m: 0.220
+  max_cluster_extent_m: 0.280
   bbox_margin_px: 8.0
   track_jump_gate_m: 0.18
   human_guard_enabled: false

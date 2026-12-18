@@ -19,6 +19,7 @@ from rclpy.parameter import Parameter
 from std_msgs.msg import String
 PKG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_ROOT / "scripts"))
+import m3pro_detector_adapters as DA
 import m3pro_metrics_logger as ML
 import m3pro_size_orchestrator as SO
 import m3pro_size_scheduler as SS
@@ -166,12 +167,19 @@ class TestSizeScheduler(unittest.TestCase):
                                             enable_orchestrator=True, running_nodes={"/m3pro_size_orchestrator"})
     self.assertEqual([a._Node__node_name for a in acts_dedup if type(a).__name__ == "Node"].count("m3pro_size_orchestrator"), 0)
     eng = ML.MissionMetricsEngine()
-    eng.on_orchestrator_status({"detected_count": 4})
+    eng.on_orchestrator_status({"phase": "COMPLETED", "scheduler": "priority_queue", "size_metric": "bbox_volume",
+                                "detected_count": 4, "picked_count": 2, "skipped_count": 2,
+                                "history": [{"id": 1, "event": "SKIPPED_OVERSIZE"}]})
     eng.on_grasp_status({"trace_id": 1, "plan_seq": 1, "conf": 0.9, "target_xyz": [0.3, 0.0, 0.03]}, 1.0)
     eng.on_grasp_status({"trace_id": 1, "state": "SUCCEEDED", "outcome": "PICKED"}, 1.5)
-    qr = eng.snapshot(1.5)["quality_and_repeatability"]
+    snap = eng.snapshot(1.5)
+    qr = snap["quality_and_repeatability"]
     self.assertEqual(qr["expected_objects"], 4)
     self.assertAlmostEqual(qr["detection_recall"], 0.25)
+    self.assertEqual(snap["orchestrator"]["skipped_count"], 2)
+    self.assertEqual(snap["mission_completion"]["outcomes"]["skipped"], 2)
+    for ctrl in ("orchestrate", "survey", "pick_xy:0.32,-0.04", "place_xy:0.145,0.165,0.032"):
+      self.assertEqual(DA.normalize_target_classes(ctrl), [])
 
 if __name__ == "__main__":
   unittest.main()

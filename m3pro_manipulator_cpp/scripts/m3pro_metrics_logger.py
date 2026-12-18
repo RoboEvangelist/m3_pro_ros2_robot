@@ -94,6 +94,7 @@ class MissionMetricsEngine:
     self._mission_total_j, self._current_attempt_j, self._last_attempt_j = 0.0, 0.0, 0.0
     self._prev_power_w = 0.0
     self._prev_power_s: Optional[float] = None
+    self._orch_summary: dict = {}
     self._collectors: list[IMetricCollector] = [
         StageSpeedAndBottleneckCollector(),
         QualityAndRepeatabilityCollector(expected_objects=expected_objects),
@@ -118,6 +119,13 @@ class MissionMetricsEngine:
   def on_orchestrator_status(self, msg: dict) -> None:
     for col in self._collectors:
       col.on_orchestrator_status(msg)
+    self._outcomes["SKIPPED"] = max(self._outcomes.get("SKIPPED", 0), max(0, int(msg.get("skipped_count", 0))))
+    self._orch_summary = {
+        "phase": str(msg.get("phase", "")), "scheduler": str(msg.get("scheduler", "")),
+        "size_metric": str(msg.get("size_metric", "")), "detected_count": int(msg.get("detected_count", 0)),
+        "picked_count": int(msg.get("picked_count", 0)), "skipped_count": int(msg.get("skipped_count", 0)),
+        "history": list(msg.get("history", [])),
+    }
 
   @staticmethod
   def binary_shannon_entropy(p: float) -> float:
@@ -209,6 +217,8 @@ class MissionMetricsEngine:
             "last_attempt_j": round(self._last_attempt_j, 3)}}
     for col in self._collectors:
       out[col.section_name] = col.snapshot()
+    if self._orch_summary:
+      out["orchestrator"] = dict(self._orch_summary)
     return out
 
 

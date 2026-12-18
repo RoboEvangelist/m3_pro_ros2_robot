@@ -26,7 +26,7 @@ class DetectionBox2D:
 def normalize_target_classes(prompt: str) -> list[str]:
   """Convert natural-language prompt into target class aliases, or [] for stop/place."""
   text = " ".join(prompt.strip().lower().split())
-  if not text or any(tok in text for tok in _ABORT_TOKENS):
+  if not text or any(tok in text for tok in _ABORT_TOKENS) or text in ("orchestrate", "survey") or text.startswith(("pick_xy:", "place_xy:")):
     return []
   while True:
     for pfx in _PREFIXES:
