@@ -6,6 +6,7 @@
 
 namespace m3pro::ros {
 
+/// Aggregate and publish structured ROS DiagnosticArray (backends, counters, latencies, trace).
 void BlockGraspNode::publish_diagnostics() {
   using DS = diagnostic_msgs::msg::DiagnosticStatus;
   const uint64_t t_now = steady_now_ns();
@@ -45,6 +46,7 @@ void BlockGraspNode::publish_diagnostics() {
   add_kv("grip_telemetry_age_ms", std::to_string(t_st.age_ms));
   add_kv("grip_telemetry_fresh", t_st.fresh ? "true" : "false");
   add_kv("trace_events", std::to_string(tracer_->total_recorded()));
+  // Format recent ring-buffer TraceEvents into compact semicolon-delimited diagnostic string.
   std::array<m3pro::core::TraceEvent, 5> ev{}; const std::size_t n = tracer_->copy_recent(ev);
   std::string tr;
   for (std::size_t i = 0; i < n; ++i) {

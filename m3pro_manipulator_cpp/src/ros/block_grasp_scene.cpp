@@ -29,6 +29,7 @@ bool parse_csv_doubles(const char* ptr, double* out, const int min_vals, const i
 }
 }  // namespace
 
+/// Parse and dispatch orchestrator survey/orchestrate, place_xy, or pick_xy runtime prompts.
 bool BlockGraspNode::handle_orchestration_prompt(const std::string& data, const uint64_t now_ns) noexcept {
   const auto reset_track = [&]() noexcept {
     has_external_bbox_ = false;
@@ -61,6 +62,7 @@ bool BlockGraspNode::handle_orchestration_prompt(const std::string& data, const 
   return false;
 }
 
+/// Score candidate cluster planar distance against explicit pick_xy hint or sweet spot (m).
 bool BlockGraspNode::matches_target_hint(
     const m3pro::core::BlockMeasurement3D& c, const bool track_active, double& score_out) const noexcept {
   const auto& cal = kin_->calibration();
@@ -71,6 +73,7 @@ bool BlockGraspNode::matches_target_hint(
   return !use_hint || score_out <= cal.pointcloud.track_jump_gate_m;
 }
 
+/// Format detected 3D scene clusters into stack buffer and publish /m3pro/scene_clusters JSON.
 void BlockGraspNode::publish_scene_clusters(
     const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands) noexcept {
   if (!scene_clusters_pub_) { return; }

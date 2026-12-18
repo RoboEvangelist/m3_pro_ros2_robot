@@ -142,6 +142,7 @@ void ArmFeedbackNode::on_mcu_joints(const sensor_msgs::msg::JointState& msg) {
 }
 
 void ArmFeedbackNode::on_timer() {
+  // Sample FK/collision state periodically and populate pre-allocated JointState, PoseStamped, & TF.
   estimator_->snapshot(steady_now_ns(), snap_);
   safety_report_ = guard_->check_posture(*kin_, snap_.kin_deg, snap_.gripper.wire_deg);
   const rclcpp::Time stamp = now();

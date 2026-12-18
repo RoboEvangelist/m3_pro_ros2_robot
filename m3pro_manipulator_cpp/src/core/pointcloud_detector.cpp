@@ -94,6 +94,7 @@ void PointCloudClusterDetector3D::collect_workspace_samples(
     col_stride += 1U;
     row_stride += (cloud.height == 1U) ? 0U : 1U;
   }
+  // Transform camera optical XYZ into base_link and collect workspace + floor candidate points.
   for (uint32_t r = 0; r < cloud.height; r += row_stride) {
     const uint8_t* const row_ptr = cloud.data + static_cast<std::size_t>(r) * cloud.row_step;
     for (uint32_t c = 0; c < cloud.width; c += col_stride) {
@@ -130,6 +131,7 @@ void PointCloudClusterDetector3D::fit_floor_plane(
   constexpr double kMinDet = 1e-9;
   const double base_z = kin_->calibration().floor_z_m;
   floor_intercept_z_ = median_z; floor_slope_x_ = 0.0; floor_slope_y_ = 0.0;
+  // 3-pass asymmetric IRLS regression fitting z = c0 + cx*x + cy*y while downweighting objects.
   for (int pass = 0; pass < kNumPlanePasses; ++pass) {
     Eigen::Matrix3d ata = Eigen::Matrix3d::Zero();
     Eigen::Vector3d atb = Eigen::Vector3d::Zero();
@@ -182,6 +184,7 @@ bool PointCloudClusterDetector3D::prepare_foreground(
   const double cell_m = std::max(pc.grid_cell_size_m, std::max(pc.max_x_base_m - pc.min_x_base_m, 2.0 * pc.max_abs_y_base_m) / static_cast<double>(kGridCellsPerAxis));
   constexpr int kGridMax = static_cast<int>(kGridCellsPerAxis) - 1;
   std::size_t n_touched = 0;
+  // Partition above-floor voxels into 2D BEV grid cells and filter optional 2D ROI frustum.
   for (std::size_t i = 0; i < samples_.size(); ++i) {
     const CloudSample& s = samples_[i];
     const double z_fl = eval_floor_z(s.p_base.x(), s.p_base.y());

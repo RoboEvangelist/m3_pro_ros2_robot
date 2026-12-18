@@ -39,6 +39,7 @@ void RosCommandSink::set_estop_latched(const bool latched) noexcept {
 }
 
 bool RosCommandSink::step_watchdog(const uint64_t now_ns) noexcept {
+  // Enforce zero base velocity when stale control ticks stop refreshing non-zero cmd_vel.
   if (!base_moving_cmd_ || cfg_.cmd_vel_watchdog_ns == 0ULL || now_ns <= last_nonzero_vel_ns_ ||
       (now_ns - last_nonzero_vel_ns_) <= cfg_.cmd_vel_watchdog_ns) {
     return false;

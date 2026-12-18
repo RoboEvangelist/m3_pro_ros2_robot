@@ -6,6 +6,7 @@
 
 namespace m3pro::ros {
 
+/// Populate a zero-copy DepthImageView referencing the latest cached depth frame.
 bool BlockGraspNode::build_depth_view(m3pro::core::DepthImageView& view) const noexcept {
   if (!latest_depth_msg_) {
     return false;
@@ -25,6 +26,7 @@ bool BlockGraspNode::build_depth_view(m3pro::core::DepthImageView& view) const n
   return false;
 }
 
+/// Validate optical/camera frame ID and XYZ/RGB offsets to build a zero-copy PointCloud2View.
 bool BlockGraspNode::build_pointcloud_view(
     const sensor_msgs::msg::PointCloud2& msg, m3pro::core::PointCloud2View& view) const noexcept {
   view = m3pro::core::PointCloud2View{};
@@ -63,6 +65,7 @@ bool BlockGraspNode::build_pointcloud_view(
   return view.valid();
 }
 
+/// Select nearest cooldown-clear cluster matching XY track gate, hint, or wide safety fallback.
 bool BlockGraspNode::select_best_cluster(
     const m3pro::core::FixedVec<m3pro::core::BlockMeasurement3D, m3pro::core::kMaxClusters3D>& cands,
     const uint64_t now_ns,
@@ -86,6 +89,7 @@ bool BlockGraspNode::select_best_cluster(
     const double min_dim = (c.length_m > 0.0) ? std::min(c.width_m, c.length_m) : c.width_m;
     double free_score = 0.0;
     if (!matches_target_hint(c, track_active, free_score)) { continue; }
+    // Defer oversize clusters unless no graspable candidate matches, so safety guard reports skips.
     if (min_dim > cal.gripper.max_graspable_width_m) {
       const double jump_m = (c.centroid_base - last_tracked_meas_.centroid_base).norm();
       const double w_score = track_active ? jump_m : free_score;
@@ -122,6 +126,7 @@ bool BlockGraspNode::select_best_cluster(
   return false;
 }
 
+/// Process primary or fallback PointCloud2 clouds into 3D clusters and selected target pose.
 void BlockGraspNode::on_pointcloud(
     const sensor_msgs::msg::PointCloud2::SharedPtr& msg, const bool is_primary) {
   const uint64_t t_start = steady_now_ns();
@@ -172,6 +177,7 @@ void BlockGraspNode::on_pointcloud(
   metrics_->record_frame_latency(steady_now_ns() - t_start);
 }
 
+/// Fallback 2D+Depth pipeline when PointCloud2 stream is absent or stale.
 void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
   const uint64_t t_start = steady_now_ns();
   if ((last_pc_rx_ns_ != 0U && (t_start - last_pc_rx_ns_) < measurement_stale_ns_) ||
@@ -227,7 +233,8 @@ void BlockGraspNode::on_color_image(const sensor_msgs::msg::Image& msg) {
             (cand.length_m > 0.0) ? std::min(cand.width_m, cand.length_m) : cand.width_m;
         const double score_m = std::hypot(
             cand.centroid_base.x() - cal.workspace.sweet_spot_x_m, cand.centroid_base.y());
-        if (min_dim > cal.gripper.max_graspable_width_m) {
+        // Defer oversize clusters unless no graspable candidate matches, so safety guard reports skips.
+    if (min_dim > cal.gripper.max_graspable_width_m) {
           if (score_m < wide_score_m) {
             wide_score_m = score_m;
             cand_wide = cand;
@@ -265,6 +272,7 @@ void BlockGraspNode::publish_block_measurement(const m3pro::core::BlockMeasureme
   block_dist_pub_->publish(dist_msg_);
 }
 
+/// Execute periodic supervisor tick, jaw verification, command watchdog, and status JSON publication.
 void BlockGraspNode::on_control_tick() {
   const uint64_t t_now = steady_now_ns();
   estimator_->snapshot(t_now, arm_snap_);
