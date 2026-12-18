@@ -134,6 +134,7 @@ bool DepthPoseEstimator3D::estimate_block_pose(
   std::nth_element(depth_scratch_.begin(), depth_scratch_.begin() + mid, depth_scratch_.end());
   const float depth_gate = std::max(kMinMadDepthGateM, kMadSigmaMult * depth_scratch_[mid]);
 
+  // Unproject inlier depth pixels via color intrinsics into base_link through calibrated hand-eye.
   pts_base_.clear();
   Eigen::Vector3d cam_sum = Eigen::Vector3d::Zero();
   uint32_t cam_count = 0;
@@ -291,6 +292,7 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
     final_yaw_rad = wrap_angle_half_pi(
         std::atan2(mean_base.y() - arm1.y(), mean_base.x() - arm1.x()));
   }
+  // Subtract known floor height so objects retain full centroid height despite camera pitch sag.
   mean_base.z() = anchor_floor_grasp_z(
       calib, mean_base.z(), min_z, top_z, z_floor_m, use_radial_left_right);
   out.valid = true;
