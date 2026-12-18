@@ -14,7 +14,7 @@ import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Image
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
 SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 
@@ -78,8 +78,14 @@ class VoicePlannerTest(unittest.TestCase):
 
 
 class VoiceGraspNodeRosTest(unittest.TestCase):
-  def test_chat_pick_and_sync_stop(self) -> None:
-    rclpy.init()
+  @classmethod
+  def setUpClass(cls) -> None: rclpy.init()
+
+  @classmethod
+  def tearDownClass(cls) -> None:
+    if rclpy.ok(): rclpy.shutdown()
+
+  def _make_harness(self):
     calls = []
     class FakePlanner(VP.IVoicePlanner):
       def plan(self, utt, png=None):
@@ -87,33 +93,48 @@ class VoiceGraspNodeRosTest(unittest.TestCase):
         if "green" in utt:
           return VP.VoiceDecision("pick_target", "green toy", "Picking the green toy.", bool(png))
         return VP.VoiceDecision("chat", "", "I see a green toy.", bool(png))
-
     node = VN.VoiceGraspNode(planner=FakePlanner(), parameter_overrides=[Parameter("dry_run", Parameter.Type.BOOL, False)])
     obs = rclpy.create_node("voice_test_obs")
     got = {"prompt": [], "tts": []}
     obs.create_subscription(String, "/grasp_prompt", lambda m: got["prompt"].append(m.data), 10)
     obs.create_subscription(String, "/m3pro/tts_say", lambda m: got["tts"].append(m.data), 10)
-    ex = SingleThreadedExecutor()
-    ex.add_node(node); ex.add_node(obs)
+    ex = SingleThreadedExecutor(); ex.add_node(node); ex.add_node(obs)
+    return node, obs, ex, got, calls
+
+  def _spin_until(self, ex, pred, steps=30) -> None:
+    for _ in range(steps):
+      ex.spin_once(timeout_sec=0.02)
+      if pred(): return
+
+  def test_chat_pick_and_sync_stop(self) -> None:
+    node, obs, ex, got, calls = self._make_harness()
     img = Image(); img.width, img.height, img.step, img.encoding = 4, 2, 12, "bgr8"; img.data = bytes(24)
-    node._on_image(img)
-    node._on_asr(String(data="what do you see"))
-    for _ in range(30):
-      ex.spin_once(timeout_sec=0.02)
-      if got["tts"]: break
+    node._on_image(img); node._on_asr(String(data="what do you see"))
+    self._spin_until(ex, lambda: bool(got["tts"]))
     self.assertEqual(got["prompt"], [])
-    node._on_asr(String(data="pick up the green toy"))
-    node._on_asr(String(data="error"))
-    for _ in range(30):
-      ex.spin_once(timeout_sec=0.02)
-      if got["prompt"] and len(got["tts"]) >= 2: break
+    node._on_asr(String(data="pick up the green toy")); node._on_asr(String(data="error"))
+    self._spin_until(ex, lambda: bool(got["prompt"]) and len(got["tts"]) >= 2)
     node._on_asr(String(data="stop now"))
-    for _ in range(10):
-      ex.spin_once(timeout_sec=0.02)
-      if "abort" in got["prompt"]: break
+    self._spin_until(ex, lambda: "abort" in got["prompt"], steps=10)
     self.assertEqual(got["prompt"], ["green toy", "abort"])
     self.assertTrue(all(v for _, v in calls))
-    ex.shutdown(); obs.destroy_node(); node.destroy_node(); rclpy.shutdown()
+    ex.shutdown(); obs.destroy_node(); node.destroy_node()
+
+  def test_grasp_outcome_and_wakeup(self) -> None:
+    node, obs, ex, got, _ = self._make_harness()
+    node._on_asr(String(data="pick up the green toy"))
+    self._spin_until(ex, lambda: bool(got["prompt"]))
+    node._on_grasp_status(String(data=json.dumps({"trace_id": 1, "outcome": "PICKED", "state": "SUCCEEDED"})))
+    self._spin_until(ex, lambda: any("I picked up the green toy." in t for t in got["tts"]), steps=10)
+    self.assertTrue(any("I picked up the green toy." in t for t in got["tts"]))
+    got["tts"].clear()
+    node._on_asr(String(data="pick up the green toy"))
+    self._spin_until(ex, lambda: bool(got["tts"]))
+    node._on_grasp_status(String(data=json.dumps({"trace_id": 2, "outcome": "SKIPPED", "state": "ABANDONED"})))
+    node._on_wakeup(Bool(data=True))
+    self._spin_until(ex, lambda: any("could not safely grasp" in t for t in got["tts"]), steps=10)
+    self.assertTrue(any("could not safely grasp the green toy" in t for t in got["tts"]))
+    ex.shutdown(); obs.destroy_node(); node.destroy_node()
 
 
 if __name__ == "__main__":

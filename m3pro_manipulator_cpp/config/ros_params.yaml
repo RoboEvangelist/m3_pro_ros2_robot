@@ -107,3 +107,19 @@ m3pro_size_orchestrator:
     odom_topic: "/odom"
     cmd_vel_topic: "/cmd_vel"
     orchestrator_status_topic: "/m3pro/orchestrator_status"
+
+m3pro_voice_grasp_node:
+  ros__parameters:
+    dry_run: true
+    gemma_base_url: ""
+    gemma_model: "local-gemma"
+    gemma_timeout_sec: 30.0
+    attach_vision: true
+    announce_grasp_outcome: true
+    asr_topic: "/asr"
+    wakeup_topic: "/wakeup"
+    image_topic: "/camera/color/image_raw"
+    prompt_topic: "/grasp_prompt"
+    grasp_status_topic: "/m3pro/grasp_status"
+    tts_topic: "/m3pro/tts_say"
+    voice_status_topic: "/m3pro/voice_status"
