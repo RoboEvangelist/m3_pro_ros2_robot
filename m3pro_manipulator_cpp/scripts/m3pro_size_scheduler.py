@@ -9,6 +9,11 @@ import math
 from typing import Callable, Optional
 
 _DEFAULT_MIN_HEIGHT_M = 0.010
+_DEFAULT_MERGE_RADIUS_M = 0.065
+_DEFAULT_EMA_ALPHA = 0.45
+_DEFAULT_MIN_CONFIRM_HITS = 2
+_MIN_MERGE_RADIUS_M = 0.01
+_MIN_EMA_ALPHA = 0.05
 _ROUND_POS_DIGITS = 4
 _ROUND_SCORE_DIGITS = 8
 
@@ -146,3 +151,73 @@ class SchedulerFactory:
     if key not in cls._BUILDERS:
       raise ValueError(f"Unknown scheduler kind '{kind}'")
     return cls._BUILDERS[key]()
+
+
+class SceneCatalog:
+  """SE(2)-compensated world-frame cluster catalog with exclusion zones and EMA fusion."""
+
+  def __init__(self, merge_radius_m: float = _DEFAULT_MERGE_RADIUS_M,
+               ema_alpha: float = _DEFAULT_EMA_ALPHA,
+               min_confirm_hits: int = _DEFAULT_MIN_CONFIRM_HITS) -> None:
+    self._merge_r = max(_MIN_MERGE_RADIUS_M, float(merge_radius_m))
+    self._alpha = min(1.0, max(_MIN_EMA_ALPHA, float(ema_alpha)))
+    self._min_hits = max(1, int(min_confirm_hits))
+    self._objects: list[SceneObject3D] = []
+    self._exclusions: list[tuple[float, float, float]] = []
+    self._next_id = 1
+
+  @staticmethod
+  def base_to_world(bx: float, by: float, pose: tuple[float, float, float]) -> tuple[float, float]:
+    """Transform base_link planar point (bx, by) into odom world frame."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return pose[0] + bx * c - by * s, pose[1] + bx * s + by * c
+
+  @staticmethod
+  def world_to_base(wx: float, wy: float, pose: tuple[float, float, float]) -> tuple[float, float]:
+    """Transform odom world planar point (wx, wy) into current base_link frame."""
+    dx, dy, c, s = wx - pose[0], wy - pose[1], math.cos(pose[2]), math.sin(pose[2])
+    return dx * c + dy * s, -dx * s + dy * c
+
+  def add_exclusion_world(self, wx: float, wy: float, radius_m: float) -> None:
+    """Register world-frame exclusion disk (e.g., flank placement slot)."""
+    self._exclusions.append((float(wx), float(wy), max(_MIN_MERGE_RADIUS_M, float(radius_m))))
+
+  def _find_match(self, wx: float, wy: float) -> Optional[SceneObject3D]:
+    cands = [(math.hypot(o.x_m - wx, o.y_m - wy), o) for o in self._objects if o.status != "PICKED"]
+    in_gate = [pair for pair in cands if pair[0] <= self._merge_r]
+    return min(in_gate, key=lambda pair: pair[0])[1] if in_gate else None
+
+  def _blend(self, m: SceneObject3D, wx: float, wy: float, c: dict, ryaw: float) -> None:
+    a, b = self._alpha, 1.0 - self._alpha
+    for attr, val in (
+        ("x_m", wx), ("y_m", wy), ("z_m", float(c.get("z", 0.0))), ("length_m", float(c.get("len", 0.0))),
+        ("width_m", float(c.get("wid", 0.0))), ("height_m", float(c.get("h", 0.0))),
+        ("confidence", float(c.get("conf", 0.0)))):
+      setattr(m, attr, a * val + b * getattr(m, attr))
+    m.yaw_rad = float(c.get("yaw", 0.0)) + ryaw
+    m.points = max(m.points, int(c.get("pts", 0)))
+    m.hits += 1
+
+  def ingest_clusters(self, clusters: list[dict], pose: tuple[float, float, float]) -> None:
+    """Ingest base_link clusters at robot odom pose (x, y, yaw) into persistent world tracks."""
+    for c in clusters:
+      wx, wy = self.base_to_world(float(c.get("x", 0.0)), float(c.get("y", 0.0)), pose)
+      if any(math.hypot(wx - ex, wy - ey) <= er for ex, ey, er in self._exclusions):
+        continue
+      match = self._find_match(wx, wy)
+      if match is not None:
+        if match.status == "PENDING":
+          self._blend(match, wx, wy, c, pose[2])
+        continue
+      self._objects.append(SceneObject3D(
+          self._next_id, wx, wy, float(c.get("z", 0.0)), float(c.get("len", 0.0)), float(c.get("wid", 0.0)),
+          float(c.get("h", 0.0)), float(c.get("yaw", 0.0)) + pose[2], int(c.get("pts", 0)), float(c.get("conf", 0.0))))
+      self._next_id += 1
+
+  def confirmed_pending(self) -> list[SceneObject3D]:
+    """Return confirmed unresolved PENDING objects."""
+    return [o for o in self._objects if o.status == "PENDING" and o.hits >= self._min_hits]
+
+  def total_known_count(self) -> int:
+    """Return total distinct confirmed objects observed in this mission."""
+    return sum(1 for o in self._objects if o.hits >= self._min_hits)
