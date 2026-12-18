@@ -50,6 +50,14 @@ class PointCloudClusterDetector3D : public IPointCloudDetector3D {
     uint8_t color_mask{0};
   };
 
+  void collect_workspace_samples(
+      const PointCloud2View& cloud,
+      const ArmConfigurationSnapshot& arm_snapshot,
+      double floor_band_m) noexcept;
+  void fit_floor_plane(double median_z, double max_band_m) noexcept;
+  double eval_floor_z(double x, double y) const noexcept {
+    return floor_intercept_z_ + floor_slope_x_ * x + floor_slope_y_ * y;
+  }
   bool prepare_foreground(
       const PointCloud2View& cloud,
       const CameraIntrinsics& color_intr,
@@ -75,6 +83,9 @@ class PointCloudClusterDetector3D : public IPointCloudDetector3D {
   std::shared_ptr<const M3ProKinematics> kin_{};
   std::shared_ptr<ITracer> tracer_{};
   std::shared_ptr<PipelineMetrics> metrics_{};
+  double floor_intercept_z_{0.0};
+  double floor_slope_x_{0.0};
+  double floor_slope_y_{0.0};
 
   FixedVec<CloudSample, kMaxPoints> samples_{};
   FixedVec<double, kMaxPoints> floor_z_samples_{};

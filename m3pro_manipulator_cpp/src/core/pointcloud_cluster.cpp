@@ -77,7 +77,7 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
     cluster_pts_.clear();
     Eigen::Vector3d cam_sum = Eigen::Vector3d::Zero();
     uint32_t color_hits = 0, skin_hits = 0;
-    double min_x = 1e9, max_x = -1e9, max_abs_y = 0.0;
+    double min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9, max_abs_y = 0.0;
     for (std::size_t fi = 0; fi < fg_sample_indices_.size() && fi < fg_labels.size(); ++fi) {
       if (fg_labels[fi] != cid) {
         continue;
@@ -86,6 +86,7 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
       cluster_pts_.try_push(s.p_base);
       cam_sum += s.p_cam;
       min_x = std::min(min_x, s.p_base.x()); max_x = std::max(max_x, s.p_base.x());
+      min_y = std::min(min_y, s.p_base.y()); max_y = std::max(max_y, s.p_base.y());
       max_abs_y = std::max(max_abs_y, std::fabs(s.p_base.y()));
       if ((s.color_mask & kSkinMaskBit) != 0U) ++skin_hits;
       if (target_bit != 0U && (s.color_mask & target_bit) != 0U) {
@@ -100,12 +101,14 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
       continue;
     }
     BlockMeasurement3D cand{};
+    const double local_z_floor = eval_floor_z(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+    (void)z_floor;
     if (!DepthPoseEstimator3D::summarize_cluster_3d(
             *kin_, std::span<const Eigen::Vector3d>(cluster_pts_.data(), cluster_pts_.size()),
-            z_scratch_, cand, z_floor)) {
+            z_scratch_, cand, local_z_floor)) {
       continue;
     }
-    const double height_above_floor = cand.top_z_base_m - z_floor;
+    const double height_above_floor = cand.top_z_base_m - local_z_floor;
     cand.height_m = height_above_floor;
     if (height_above_floor < pc.min_object_height_m || height_above_floor > pc.max_object_height_m ||
         std::max(cand.length_m, cand.width_m) > pc.max_cluster_extent_m) {

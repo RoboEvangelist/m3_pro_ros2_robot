@@ -15,6 +15,7 @@
 #include "m3pro/core/config_loader.hpp"
 #include "m3pro/core/grasp_controller.hpp"
 #include "m3pro/core/perception_3d.hpp"
+#include "m3pro/core/pointcloud_detector.hpp"
 #include "m3pro/ros/block_grasp_node.hpp"
 
 namespace {
@@ -156,6 +157,40 @@ TEST(SizeOrchestrationCppTest, PublishesSceneClustersAndPinsPickXyTarget) {
   EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kHoldLifted);
   grasp->trigger_control_tick_now(); EXPECT_EQ(grasp->supervisor_state(), GraspSupervisorState::kPlacePregrasp);
   if (rclcpp::ok()) rclcpp::shutdown();
+}
+
+TEST(SizeOrchestrationCppTest, TiltedFloorDetectsLowProfileObjectAtFarRange) {
+  const auto cal = load_and_validate_calibration(
+      cfg_path("M3Pro.urdf"), cfg_path("offset_value.yaml"), cfg_path("manipulator_config.yaml"));
+  ASSERT_TRUE(cal.ok);
+  const auto kin = std::make_shared<M3ProKinematics>();
+  ASSERT_TRUE(kin->init_from_urdf(cfg_path("M3Pro.urdf"), cal.value).ok);
+  ArmStateEstimator est; est.init(kin, 1ULL); ArmConfigurationSnapshot snap; ASSERT_TRUE(est.snapshot(1ULL, snap));
+  PointCloudClusterDetector3D det; det.init(kin);
+  std::vector<float> buf;
+  auto push_base = [&](double xb, double yb, double zb) {
+    const Eigen::Vector3d c = snap.cam_optical_pose_base.rot.transpose() *
+        (Eigen::Vector3d(xb, yb, zb) - cal.value.cartesian_offset_base - snap.cam_optical_pose_base.pos);
+    buf.push_back(static_cast<float>(c.x())); buf.push_back(static_cast<float>(c.y())); buf.push_back(static_cast<float>(c.z()));
+  };
+  for (int ix = 0; ix < 12; ++ix) {
+    for (int iy = 0; iy < 10; ++iy) {
+      const double x = 0.20 + 0.036 * ix, y = -0.20 + 0.044 * iy;
+      push_base(x, y, 0.004 - 0.06 * x);
+    }
+  }
+  const double z_lid = (0.004 - 0.06 * 0.53) + 0.017;
+  for (int i = 0; i < 16; ++i) {
+    push_base(0.51 + 0.013 * (i % 4), -0.04 + 0.013 * (i / 4), z_lid);
+  }
+  PointCloud2View pc;
+  pc.width = static_cast<uint32_t>(buf.size() / 3U); pc.height = 1U; pc.point_step = 12U;
+  pc.row_step = pc.width * 12U; pc.x_offset = 0; pc.y_offset = 4; pc.z_offset = 8;
+  pc.data = reinterpret_cast<const uint8_t*>(buf.data());
+  FixedVec<BlockMeasurement3D, kMaxClusters3D> out;
+  ASSERT_TRUE(det.detect_clusters(pc, CameraIntrinsics{}, snap, ColorId::kAny, nullptr, 10ULL, 1ULL, out));
+  EXPECT_EQ(out.size(), 1U);
+  EXPECT_NEAR(out[0].height_m, 0.017, 0.006);
 }
 
 }  // namespace
