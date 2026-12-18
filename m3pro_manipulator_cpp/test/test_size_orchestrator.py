@@ -2,12 +2,21 @@
 """Unit tests for size metrics, world catalog, and Max-Heap priority scheduler."""
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import sys
+import time
 import unittest
 
+os.environ["ROS_DOMAIN_ID"] = "96"
+import rclpy
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
+from std_msgs.msg import String
 PKG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_ROOT / "scripts"))
+import m3pro_size_orchestrator as SO
 import m3pro_size_scheduler as SS
 
 
@@ -56,6 +65,30 @@ class TestSizeScheduler(unittest.TestCase):
     bx, by = SS.SceneCatalog.world_to_base(pending[0].x_m, pending[0].y_m, (0.10, 0.0, math.pi / 2.0))
     self.assertAlmostEqual(bx, -0.05, delta=0.01)
     self.assertAlmostEqual(by, -0.20, delta=0.01)
+
+  def test_orchestrator_survey_only_ranks_four_objects(self) -> None:
+    if not rclpy.ok(): rclpy.init()
+    params = [Parameter("auto_start", value=True), Parameter("survey_only", value=True),
+              Parameter("survey_min_frames", value=2), Parameter("survey_duration_sec", value=0.05),
+              Parameter("tick_period_sec", value=0.02)]
+    orch = SO.SizeOrchestratorNode(parameter_overrides=params)
+    helper = rclpy.create_node("orch_survey_tester")
+    statuses = []
+    helper.create_subscription(String, "/m3pro/orchestrator_status", lambda m: statuses.append(json.loads(m.data)), 10)
+    pub_sc = helper.create_publisher(String, "/m3pro/scene_clusters", 10)
+    ex = SingleThreadedExecutor(); ex.add_node(orch); ex.add_node(helper)
+    clusters = [{"x": 0.30, "y": -0.11, "z": 0.03, "len": 0.035, "wid": 0.030, "h": 0.035, "pts": 20, "conf": 0.8},
+                {"x": 0.38, "y": 0.04, "z": 0.05, "len": 0.058, "wid": 0.052, "h": 0.095, "pts": 90, "conf": 0.95},
+                {"x": 0.27, "y": 0.12, "z": 0.02, "len": 0.024, "wid": 0.022, "h": 0.025, "pts": 15, "conf": 0.75},
+                {"x": 0.34, "y": -0.02, "z": 0.04, "len": 0.048, "wid": 0.042, "h": 0.055, "pts": 55, "conf": 0.90}]
+    t_end = time.monotonic() + 1.5
+    while time.monotonic() < t_end and not (statuses and statuses[-1]["phase"] == "COMPLETED"):
+      pub_sc.publish(String(data=json.dumps({"count": 4, "clusters": clusters})))
+      ex.spin_once(timeout_sec=0.02)
+    self.assertTrue(statuses and statuses[-1]["phase"] == "COMPLETED")
+    self.assertEqual(statuses[-1]["detected_count"], 4)
+    self.assertEqual([round(q["x"], 2) for q in statuses[-1]["queue"]], [0.38, 0.34, 0.30, 0.27])
+    orch.destroy_node(); helper.destroy_node()
 
 if __name__ == "__main__":
   unittest.main()

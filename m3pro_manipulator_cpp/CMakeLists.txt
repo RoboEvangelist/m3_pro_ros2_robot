@@ -106,6 +106,7 @@ install(PROGRAMS
   scripts/m3pro_mcu_bridge.py
   scripts/m3pro_robot_bringup.py
   scripts/m3pro_size_scheduler.py
+  scripts/m3pro_size_orchestrator.py
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
