@@ -17,6 +17,7 @@ CalibrationConfig CalibrationConfig::defaults() noexcept {
 Status CalibrationConfig::validate() const noexcept {
   constexpr double kMaxCartesianOffsetNormM = 0.20;
   constexpr double kHandEyeSo3Tol = 1e-4;
+  // Check global hand-eye residual magnitude and strict SO(3) camera rotation orthogonality.
   if (!cartesian_offset_base.allFinite() ||
       cartesian_offset_base.norm() > kMaxCartesianOffsetNormM) {
     return Status::error(
@@ -34,6 +35,7 @@ Status CalibrationConfig::validate() const noexcept {
       min_depth_m >= max_depth_m) {
     return Status::error(StatusCode::kValidationFailed, "Invalid camera depth range");
   }
+  // Verify every configured kinematic posture sits within [kin_min_deg, kin_max_deg] (deg).
   for (std::size_t i = 0; i < kNumArmJoints; ++i) {
     if (!std::isfinite(arm.kin_min_deg[i]) || !std::isfinite(arm.kin_max_deg[i]) ||
         arm.kin_min_deg[i] >= arm.kin_max_deg[i]) {
@@ -51,6 +53,7 @@ Status CalibrationConfig::validate() const noexcept {
       !std::isfinite(arm.approach_observe_max_x_m) || arm.approach_observe_max_x_m <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid arm timing or slew rate");
   }
+  // Enforce physical gripper mechanical stops, aperture span, and lift-check bounds.
   if (gripper.min_deg >= gripper.max_deg || gripper.open_deg < gripper.min_deg ||
       gripper.close_deg > gripper.max_deg || gripper.max_aperture_m <= 0.0 ||
       gripper.min_graspable_width_m <= 0.0 || gripper.squeeze_margin_m < 0.0 ||
@@ -61,6 +64,7 @@ Status CalibrationConfig::validate() const noexcept {
       gripper.verify_jaw_radius_m <= 0.0 || gripper.verify_min_points == 0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid gripper limits or aperture");
   }
+  // Validate base_link reach annulus, floor keep-out AABBs, and approach speed caps.
   if (workspace.min_reach_r_m <= 0.0 || workspace.min_reach_r_m >= workspace.max_reach_r_m ||
       workspace.min_grasp_z_m >= workspace.max_grasp_z_m ||
       workspace.min_grasp_z_m < 0.0) {
@@ -76,6 +80,7 @@ Status CalibrationConfig::validate() const noexcept {
       base_approach.max_wz_rps <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid base velocity limits");
   }
+  // Validate 2D detector thresholds and 3D pointcloud IRLS/clustering/skin-veto bounds.
   if (detector.backend.empty() || detector.min_area_px == 0 ||
       detector.conf_area_px < detector.min_area_px ||
       detector.isotropic_aspect_ratio_max < 1.0 || detector.upright_len_to_height_max <= 0.0) {
@@ -91,6 +96,7 @@ Status CalibrationConfig::validate() const noexcept {
       pc.skin_veto_ratio_max > 1.0 || pc.max_close_target_drift_m <= 0.0) {
     return Status::error(StatusCode::kValidationFailed, "Invalid pointcloud cluster parameters");
   }
+  // Enforce supervisor consensus count, timeout, place target, and compliant current bounds.
   if (supervisor.required_consistent_samples == 0 || supervisor.sample_spread_tol_m <= 0.0 ||
       supervisor.arm_step_timeout_ms <= 0 || supervisor.min_arm_motion_observe_ms < 0 ||
       supervisor.max_grasp_angle_retries < 0 ||

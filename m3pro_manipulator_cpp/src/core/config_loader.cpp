@@ -12,8 +12,10 @@ namespace m3pro::core {
 
 namespace {
 
+/// Return true if file at path can be opened for reading.
 bool file_exists(const std::string& path) { return std::ifstream(path).good(); }
 
+/// Read optional scalar key from YAML mapping into dst when present.
 template <typename T>
 void read_opt(const YAML::Node& node, const char* key, T& dst) {
   if (const YAML::Node child = node[key]) {
@@ -21,12 +23,14 @@ void read_opt(const YAML::Node& node, const char* key, T& dst) {
   }
 }
 
+/// Batch-read optional double fields listed in (key, pointer) pairs.
 void read_doubles(const YAML::Node& node, std::initializer_list<std::pair<const char*, double*>> fields) {
   for (const auto& [k, ptr] : fields) {
     read_opt(node, k, *ptr);
   }
 }
 
+/// Parse fixed-length finite YAML float sequence of size n into dst.
 bool parse_double_seq(const YAML::Node& node, double* dst, const std::size_t n) {
   if (!node || !node.IsSequence() || node.size() != n) {
     return false;
@@ -43,6 +47,7 @@ bool parse_double_seq(const YAML::Node& node, double* dst, const std::size_t n) 
 constexpr std::size_t kHsvBandElements = 6;
 constexpr std::size_t kNumConfiguredColors = 5;
 
+/// Parse 3x3 finite rotation matrix from YAML row sequences into Eigen::Matrix3d.
 bool parse_mat3(const YAML::Node& node, Eigen::Matrix3d& out) {
   if (!node || !node.IsSequence() || node.size() != kCartesianAxes) {
     return false;
@@ -57,6 +62,7 @@ bool parse_mat3(const YAML::Node& node, Eigen::Matrix3d& out) {
   return out.allFinite();
 }
 
+/// Parse 1-or-2 OpenCV HSV sub-bands [h_lo, s_lo, v_lo, h_hi, s_hi, v_hi] for one color.
 bool parse_color_bands_for(
     const YAML::Node& parent, const char* key, const ColorId cid, ColorBandTable& table) {
   if (!parent[key]) {
@@ -88,6 +94,7 @@ bool parse_color_bands_for(
   return true;
 }
 
+/// Parse joint postures, limits, servo center pulses, and timing from 'arm' YAML section.
 bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
   if ((arm["init_kin_deg"] &&
        !parse_double_seq(arm["init_kin_deg"], out.init_kin_deg.data(), kNumArmJoints)) ||
@@ -117,6 +124,7 @@ bool load_arm_section(const YAML::Node& arm, ArmCalibrationParams& out) {
   return true;
 }
 
+/// Load 'gripper', 'workspace', and 'base_approach' sections into cfg.
 void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) {
   if (const YAML::Node grp = root["gripper"]) {
     read_opt(grp, "verify_enabled", cfg.gripper.verify_enabled);
@@ -157,6 +165,7 @@ void load_gripper_and_workspace(const YAML::Node& root, CalibrationConfig& cfg) 
   }
 }
 
+/// Load 'safety', 'supervisor', and 'pointcloud' parameters and validate vector sizes.
 bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) {
   if (const YAML::Node sf = root["safety"]) {
     read_doubles(sf, {
@@ -217,6 +226,7 @@ bool load_safety_and_supervisor(const YAML::Node& root, CalibrationConfig& cfg) 
   return true;
 }
 
+/// Load admittance/virtual-spring thresholds from 'compliant_gripper' YAML section.
 void load_compliant_gripper(const YAML::Node& root, CalibrationConfig& cfg) {
   const YAML::Node cg = root["compliant_gripper"];
   if (!cg) {
@@ -254,6 +264,7 @@ Result<CalibrationConfig> load_and_validate_calibration(
       !file_exists(offset_yaml_path) || config_yaml_path.empty() || !file_exists(config_yaml_path)) {
     return Result<CalibrationConfig>::error(StatusCode::kFileNotFound, "Required calibration file missing");
   }
+  // Start from compile-time defaults, then layer offset_value.yaml and manipulator_config.yaml.
   CalibrationConfig cfg = CalibrationConfig::defaults();
   try {
     const YAML::Node off = YAML::LoadFile(offset_yaml_path);
