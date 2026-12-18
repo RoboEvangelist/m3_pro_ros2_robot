@@ -77,6 +77,7 @@ bool GraspIkSolver::refine_ik_for_pitch(
     if (cur_pos_err < kEarlyPosTolM && (!lock_pitch || cur_pitch_err < kEarlyPitchTolRad)) {
       break;
     }
+    // Finite-difference 4x4 geometric Jacobian [dx, dy, dz, w_pitch * d_pitch] over joints 1..4.
     Eigen::Matrix4d jac = Eigen::Matrix4d::Zero();
     const double cur_pitch = std::atan2(
         -fk.gripping_base.rot(2, 0),
@@ -94,6 +95,7 @@ bool GraspIkSolver::refine_ik_for_pitch(
       jac(2, static_cast<Eigen::Index>(j)) = dp_dq.z();
       jac(3, static_cast<Eigen::Index>(j)) = pitch_weight * (pert_pitch - cur_pitch) / kEpsJac;
     }
+    // Solve damped normal equations (J^T J + lambda I) dq = J^T r via LDLT Cholesky.
     const Eigen::Matrix4d jtj = jac.transpose() * jac + lambda * Eigen::Matrix4d::Identity();
     const Eigen::Vector4d dq = jtj.ldlt().solve(jac.transpose() * res);
 
@@ -170,6 +172,7 @@ bool GraspIkSolver::solve_grasp_ik(
   for (std::size_t idx = 0; idx < n_candidates; ++idx) {
     const double phi =
         opts.use_fixed_pitch ? opts.fixed_pitch_rad : (kPitchSweepDeg[idx] * kDegToRad);
+    // Closed-form law of cosines for planar 2-link wrist target (r_w, z_w) at approach pitch phi.
     const double r_w = (r_t - kin_->shoulder_r_offset()) - l4_tcp * std::cos(phi);
     const double z_w = (target_base.z() - kin_->shoulder_z()) + l4_tcp * std::sin(phi);
     const double d_w = std::hypot(r_w, z_w);
@@ -179,6 +182,7 @@ bool GraspIkSolver::solve_grasp_ik(
     const double beta =
         std::acos(std::clamp((d_w * d_w - l2 * l2 - l3 * l3) / (2.0 * l2 * l3), -1.0, 1.0));
 
+    // Evaluate both elbow-up (+1) and elbow-down (-1) analytical branches.
     for (const int elbow_sign : {1, -1}) {
       const double b = static_cast<double>(elbow_sign) * beta;
       const double theta2 =

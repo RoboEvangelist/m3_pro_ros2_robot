@@ -90,6 +90,7 @@ CollisionReport CollisionGuard::check_posture(
       {CollisionZone::kRearLeftLidar, &s.rear_left_lidar_guard},
   }};
 
+  // Check all bounding spheres against minimum floor Z and six robot body keep-out AABBs.
   for (const auto& sp : spheres) {
     const double floor_clr = sp.center.z() - sp.floor_min_z;
     record_clearance(floor_clr, report);
@@ -125,6 +126,7 @@ CollisionReport CollisionGuard::check_trajectory(
   constexpr double kInitialMaxClearanceM = 10.0;
   const int steps = std::max(1, kin.calibration().safety.trajectory_interp_steps);
   double min_clr = kInitialMaxClearanceM;
+  // Uniformly sample joint-space straight line including endpoints to guard swept motion.
   for (int i = 0; i <= steps; ++i) {
     const double alpha = static_cast<double>(i) / static_cast<double>(steps);
     JointArray5 q_interp{};
