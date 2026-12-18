@@ -30,6 +30,7 @@ def _load_mod(name: str, path: str):
 
 VP = _load_mod("m3pro_voice_planner", os.path.join(SCRIPTS_DIR, "m3pro_voice_planner.py"))
 VN = _load_mod("m3pro_voice_grasp_node", os.path.join(SCRIPTS_DIR, "m3pro_voice_grasp_node.py"))
+ST = _load_mod("m3pro_ssh_transport", os.path.join(SCRIPTS_DIR, "m3pro_ssh_transport.py"))
 
 
 class _FakeHttpResp(io.BytesIO):
@@ -77,13 +78,15 @@ class VoicePlannerTest(unittest.TestCase):
     self.assertEqual(bad.plan("hello").intent, "chat")
 
 
-class VoiceGraspNodeRosTest(unittest.TestCase):
-  @classmethod
-  def setUpClass(cls) -> None: rclpy.init()
+def setUpModule() -> None:
+  if not rclpy.ok(): rclpy.init()
 
-  @classmethod
-  def tearDownClass(cls) -> None:
-    if rclpy.ok(): rclpy.shutdown()
+
+def tearDownModule() -> None:
+  if rclpy.ok(): rclpy.shutdown()
+
+
+class VoiceGraspNodeRosTest(unittest.TestCase):
 
   def _make_harness(self):
     calls = []
@@ -135,6 +138,38 @@ class VoiceGraspNodeRosTest(unittest.TestCase):
     self._spin_until(ex, lambda: any("could not safely grasp" in t for t in got["tts"]), steps=10)
     self.assertTrue(any("could not safely grasp the green toy" in t for t in got["tts"]))
     ex.shutdown(); obs.destroy_node(); node.destroy_node()
+
+
+class SshCdrTransportTest(unittest.TestCase):
+  def test_cdr_codec_resync_and_fragments(self) -> None:
+    f1 = ST.pack_cdr_frame("/asr", b"\x00\x01\x02hello")
+    f2 = ST.pack_cdr_frame("/m3pro/tts_say", b"world")
+    raw = b"log noise before magic" + b"M3PR\x99\x99\xff\xff" + f1 + f2
+    dec, got = ST.CdrStreamDecoder(), []
+    for i in range(0, len(raw), 3):
+      got.extend(dec.feed(raw[i:i + 3]))
+    self.assertEqual(got, [("/asr", b"\x00\x01\x02hello"), ("/m3pro/tts_say", b"world")])
+
+  def test_ssh_cdr_bridge_pipe_roundtrip(self) -> None:
+    r_fd, w_fd = os.pipe()
+    w_stream, r_stream = os.fdopen(w_fd, "wb", buffering=0), os.fdopen(r_fd, "rb")
+    n_tx, n_rx = rclpy.create_node("cdr_tx_test"), rclpy.create_node("cdr_rx_test")
+    spec = (("/asr", "std_msgs.msg", "String"),)
+    tx_b = ST.SshCdrBridge(n_tx, w_stream, None, tx_specs=spec, rx_specs=())
+    rx_b = ST.SshCdrBridge(n_rx, None, r_stream, tx_specs=(), rx_specs=(("/asr", "std_msgs.msg", "String", 0.0, False),), rx_period_s=0.005)
+    got = []
+    n_rx.create_subscription(String, "/asr", lambda m: got.append(m.data), 10)
+    pub = n_tx.create_publisher(String, "/asr", 10)
+    ex = SingleThreadedExecutor(); ex.add_node(n_tx); ex.add_node(n_rx)
+    for _ in range(20):
+      ex.spin_once(timeout_sec=0.01)
+      if pub.get_subscription_count() >= 1: break
+    pub.publish(String(data="pick the green toy"))
+    for _ in range(40):
+      ex.spin_once(timeout_sec=0.01)
+      if got: break
+    self.assertEqual(got, ["pick the green toy"])
+    tx_b.close(); rx_b.close(); ex.shutdown(); n_tx.destroy_node(); n_rx.destroy_node()
 
 
 if __name__ == "__main__":

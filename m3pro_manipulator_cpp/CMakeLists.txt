@@ -109,6 +109,7 @@ install(PROGRAMS
   scripts/m3pro_size_orchestrator.py
   scripts/m3pro_voice_planner.py
   scripts/m3pro_voice_grasp_node.py
+  scripts/m3pro_ssh_transport.py
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
