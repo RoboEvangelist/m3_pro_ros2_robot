@@ -105,6 +105,7 @@ install(PROGRAMS
   scripts/m3pro_cloud_relay.py
   scripts/m3pro_mcu_bridge.py
   scripts/m3pro_robot_bringup.py
+  scripts/m3pro_size_scheduler.py
   DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
@@ -164,6 +165,10 @@ if(BUILD_TESTING)
   add_test(
     NAME test_metrics_logger
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_metrics_logger.py"
+  )
+  add_test(
+    NAME test_size_orchestrator
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/test_size_orchestrator.py"
   )
 endif()
 
