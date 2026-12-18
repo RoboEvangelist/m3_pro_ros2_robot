@@ -10,6 +10,8 @@ import time
 import unittest
 
 os.environ["ROS_DOMAIN_ID"] = "96"
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
@@ -18,6 +20,13 @@ PKG_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PKG_ROOT / "scripts"))
 import m3pro_size_orchestrator as SO
 import m3pro_size_scheduler as SS
+
+_FOUR_SHUFFLED_CLUSTERS = [
+    {"x": 0.30, "y": -0.11, "z": 0.03, "len": 0.035, "wid": 0.030, "h": 0.035, "pts": 20, "conf": 0.8},
+    {"x": 0.38, "y": 0.04, "z": 0.05, "len": 0.058, "wid": 0.052, "h": 0.095, "pts": 90, "conf": 0.95},
+    {"x": 0.27, "y": 0.12, "z": 0.02, "len": 0.024, "wid": 0.022, "h": 0.025, "pts": 15, "conf": 0.75},
+    {"x": 0.34, "y": -0.02, "z": 0.04, "len": 0.048, "wid": 0.042, "h": 0.055, "pts": 55, "conf": 0.90},
+]
 
 
 class TestSizeScheduler(unittest.TestCase):
@@ -77,10 +86,7 @@ class TestSizeScheduler(unittest.TestCase):
     helper.create_subscription(String, "/m3pro/orchestrator_status", lambda m: statuses.append(json.loads(m.data)), 10)
     pub_sc = helper.create_publisher(String, "/m3pro/scene_clusters", 10)
     ex = SingleThreadedExecutor(); ex.add_node(orch); ex.add_node(helper)
-    clusters = [{"x": 0.30, "y": -0.11, "z": 0.03, "len": 0.035, "wid": 0.030, "h": 0.035, "pts": 20, "conf": 0.8},
-                {"x": 0.38, "y": 0.04, "z": 0.05, "len": 0.058, "wid": 0.052, "h": 0.095, "pts": 90, "conf": 0.95},
-                {"x": 0.27, "y": 0.12, "z": 0.02, "len": 0.024, "wid": 0.022, "h": 0.025, "pts": 15, "conf": 0.75},
-                {"x": 0.34, "y": -0.02, "z": 0.04, "len": 0.048, "wid": 0.042, "h": 0.055, "pts": 55, "conf": 0.90}]
+    clusters = [dict(c) for c in _FOUR_SHUFFLED_CLUSTERS]
     t_end = time.monotonic() + 1.5
     while time.monotonic() < t_end and not (statuses and statuses[-1]["phase"] == "COMPLETED"):
       pub_sc.publish(String(data=json.dumps({"count": 4, "clusters": clusters})))
@@ -89,6 +95,55 @@ class TestSizeScheduler(unittest.TestCase):
     self.assertEqual(statuses[-1]["detected_count"], 4)
     self.assertEqual([round(q["x"], 2) for q in statuses[-1]["queue"]], [0.38, 0.34, 0.30, 0.27])
     orch.destroy_node(); helper.destroy_node()
+
+  def _run_e2e_harness(self) -> dict:
+    params = [Parameter("auto_start", value=True), Parameter("survey_min_frames", value=2),
+              Parameter("survey_duration_sec", value=0.04), Parameter("resurvey_duration_sec", value=0.04),
+              Parameter("tick_period_sec", value=0.02), Parameter("return_to_origin", value=True)]
+    orch = SO.SizeOrchestratorNode(parameter_overrides=params)
+    sim = rclpy.create_node("orch_e2e_sim")
+    state = {"tid": 0, "ox": 0.0, "picks": [], "places": [], "statuses": [], "ret_vel": False,
+             "bad_vel": False, "act": False, "objs": [dict(c) for c in _FOUR_SHUFFLED_CLUSTERS]}
+    pub_sc = sim.create_publisher(String, "/m3pro/scene_clusters", 10)
+    pub_st = sim.create_publisher(String, "/m3pro/grasp_status", 10)
+    pub_od = sim.create_publisher(Odometry, "/odom", 10)
+    def on_pr(m: String) -> None:
+      if m.data.startswith("pick_xy:"):
+        state["act"] = True; state["tid"] += 1
+        bx, by = (float(v) for v in m.data[8:].split(","))
+        wx, wy = bx + state["ox"], by
+        state["ox"] = 0.08
+        state["picks"].append((round(wx, 2), round(wy, 2)))
+        state["objs"] = [o for o in state["objs"] if abs(o["x"] - wx) > 0.05 or abs(o["y"] - wy) > 0.05]
+        pub_st.publish(String(data=json.dumps({"trace_id": state["tid"], "state": "APPROACH_BASE", "place_only": False})))
+        pub_st.publish(String(data=json.dumps({"trace_id": state["tid"], "state": "SUCCEEDED", "outcome": "PICKED", "place_only": False})))
+      elif m.data.startswith("place_xy:"):
+        state["tid"] += 1; state["places"].append(m.data[9:]); state["act"] = False
+        pub_st.publish(String(data=json.dumps({"trace_id": state["tid"], "state": "SUCCEEDED", "outcome": "NONE", "place_only": True})))
+    def on_vel(m: Twist) -> None:
+      if state["act"]: state["bad_vel"] = True
+      if m.linear.x < -0.01: state["ret_vel"] = True; state["ox"] = max(0.0, state["ox"] - 0.04)
+    for m_t, top, cb in ((String, "/grasp_prompt", on_pr), (Twist, "/cmd_vel", on_vel)):
+      sim.create_subscription(m_t, top, cb, 10)
+    sim.create_subscription(String, "/m3pro/orchestrator_status", lambda m: state["statuses"].append(json.loads(m.data)), 10)
+    ex = SingleThreadedExecutor(); ex.add_node(orch); ex.add_node(sim)
+    t_end = time.monotonic() + 5.0
+    while time.monotonic() < t_end and not (state["statuses"] and state["statuses"][-1]["phase"] == "COMPLETED"):
+      od = Odometry(); od.pose.pose.position.x = state["ox"]; od.pose.pose.orientation.w = 1.0; pub_od.publish(od)
+      shifted = [{**o, "x": o["x"] - state["ox"]} for o in state["objs"]]
+      pub_sc.publish(String(data=json.dumps({"count": len(shifted), "clusters": shifted})))
+      ex.spin_once(timeout_sec=0.02)
+    orch.destroy_node(); sim.destroy_node()
+    return state
+
+  def test_four_objects_e2e_biggest_to_smallest_and_return(self) -> None:
+    if not rclpy.ok(): rclpy.init()
+    state = self._run_e2e_harness()
+    self.assertEqual(state["picks"], [(0.38, 0.04), (0.34, -0.02), (0.30, -0.11), (0.27, 0.12)])
+    self.assertEqual(len(set(state["places"])), 4)
+    self.assertTrue(state["ret_vel"] and not state["bad_vel"])
+    self.assertEqual(state["statuses"][-1]["phase"], "COMPLETED")
+    self.assertEqual((state["statuses"][-1]["picked_count"], state["statuses"][-1]["remaining_count"]), (4, 0))
 
 if __name__ == "__main__":
   unittest.main()
