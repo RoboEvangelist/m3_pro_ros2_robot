@@ -45,6 +45,7 @@ class RailLoadEstimator:
 
   def update(self, voltage_mv: float, soc_current_ma: float) -> tuple[float, float, float]:
     """Return (rail_v, soc_a, estimated_external_load_a) from raw INA3221 counts."""
+    # Add resistive drop (R_rail * I_soc) so compute current spikes do not mimic servo sag.
     rail_v = float(voltage_mv) * MILLI_TO_UNIT
     soc_a = max(0.0, float(soc_current_ma) * MILLI_TO_UNIT)
     v_comp = rail_v + self.rail_resistance_ohm * soc_a
@@ -54,6 +55,7 @@ class RailLoadEstimator:
       self.load_ema_a = 0.0
       return rail_v, soc_a, 0.0
 
+    # Freeze idle baseline drift once compensated voltage drops beyond freeze_delta_v under load.
     sag_v = self.baseline_v - v_comp
     if v_comp >= self.baseline_v:
       self.baseline_v += MAX_UPWARD_ALPHA * (v_comp - self.baseline_v)

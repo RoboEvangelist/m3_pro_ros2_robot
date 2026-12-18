@@ -245,7 +245,7 @@ inference and metrics:
 
 ```bash
 cd gemma4_overlay
-PYTHONPATH=. python3 -m unittest discover -s tests -v              # 24 unit tests (+1 skipped)
+PYTHONPATH=. python3 -m unittest discover -s tests -v              # run all offline unit tests
 RUN_GEMMA_SMOKE=1 PYTHONPATH=. python3 -m unittest discover -s tests -v  # includes live GPU smoke
 ```
 

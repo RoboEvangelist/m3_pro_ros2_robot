@@ -89,6 +89,7 @@ class StageSpeedAndBottleneckCollector(IMetricCollector):
       self._add_sample("detector_2d", lat_ms)
 
   def on_status(self, msg: dict, now_s: float) -> None:
+    """Accumulate active stage residence durations and track single-shot IK latency."""
     seq = int(msg.get("plan_seq", 0))
     if seq > self._last_plan_seq:
       self._last_plan_seq = seq
@@ -159,6 +160,7 @@ class QualityAndRepeatabilityCollector(IMetricCollector):
       self._distinct_xy.append((x, y))
 
   def _record_plan(self, msg: dict) -> None:
+    """Update Welford online variance for plan latency and track spread repeatability."""
     p_us = max(0.0, float(msg.get("plan_us", 0.0)))
     spr = max(0.0, float(msg.get("spread_mm", 0.0)))
     self._plan_n += 1
@@ -197,6 +199,7 @@ class QualityAndRepeatabilityCollector(IMetricCollector):
           self._correct += 1
 
   def snapshot(self) -> dict:
+    """Compute bounded detection/grasp precision, recall, correctness, and jitter stats."""
     seen = len(self._distinct_xy)
     exp = self._expected if self._expected > 0 else seen
     std_us = math.sqrt(self._plan_m2 / self._plan_n) if self._plan_n > 1 else 0.0

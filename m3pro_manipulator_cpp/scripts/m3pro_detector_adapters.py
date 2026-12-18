@@ -93,6 +93,8 @@ class IDetector2D(ABC):
 
 
 class _UltralyticsBaseAdapter(IDetector2D):
+  """Generic Ultralytics adapter supporting YOLO-World open-vocab and closed-set YOLO/RT-DETR."""
+
   def __init__(self, backend: str, cls_attr: str, weights_path: str = DEFAULT_WEIGHTS,
                open_vocab: bool = False, model_factory: Optional[Callable] = None) -> None:
     self._backend, self._cls_attr = backend, cls_attr
@@ -117,6 +119,7 @@ class _UltralyticsBaseAdapter(IDetector2D):
     return self._model
 
   def warmup(self) -> None:
+    """Run a tiny dummy forward pass so TensorRT/PyTorch graphs compile before first trigger."""
     model = self._ensure_model()
     if self._open_vocab and not self._last_classes:
       model.set_classes(["object"])
@@ -124,6 +127,7 @@ class _UltralyticsBaseAdapter(IDetector2D):
     model.predict(np.zeros((64, 64, 3), dtype=np.uint8), conf=0.5, verbose=False)
 
   def detect(self, frame_bgr: np.ndarray, target_classes: list[str], min_conf: float) -> list[DetectionBox2D]:
+    """Run inference on BGR frame and filter predicted boxes by target_classes and min_conf."""
     model = self._ensure_model()
     if self._open_vocab:
       key = tuple(target_classes) if target_classes else ("object",)
@@ -180,6 +184,7 @@ class Detector2DFactory:
   def available_backends(cls) -> tuple[str, ...]: return tuple(sorted(cls._REGISTRY.keys()))
   @classmethod
   def create(cls, backend: str, **kwargs) -> IDetector2D:
+    """Instantiate and validate the requested registered 2D detector backend."""
     key = backend.strip().lower()
     if key not in cls._REGISTRY:
       raise ValueError(f"Unknown 2D detector backend {backend!r}; available: {cls.available_backends()}")

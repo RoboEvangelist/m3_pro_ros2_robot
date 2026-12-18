@@ -207,6 +207,7 @@ class RobotBringupNode(Node):
         f"Sent initial observation arm6_joints={self._init_wire} (attempt={self._home_attempts}).")
 
   def _tick_readiness(self) -> None:
+    """Send collision-free home pose once MCU bridge connects and trigger prompt after settle."""
     if self._prompt_sent:
       return
     now_s = time.monotonic()
@@ -235,6 +236,7 @@ class RobotBringupNode(Node):
       self._prompt_sent = True
 
   def shutdown_remote(self) -> None:
+    """Escalate SIGINT->SIGTERM->SIGKILL across the remote SSH process group on exit."""
     proc, self._ssh_proc = self._ssh_proc, None
     if proc is None:
       return

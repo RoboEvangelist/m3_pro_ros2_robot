@@ -32,6 +32,8 @@ _RESUME_STATES = frozenset({"ACQUIRE_TARGET", "APPROACH_BASE", "SETTLE_REMEASURE
 
 
 class _CallableAdapter(IDetector2D):
+  """Lightweight IDetector2D wrapper adapting an injected unit-test callable."""
+
   def __init__(self, fn: Callable, name: str = "callable") -> None:
     self._fn, self._name = fn, name
 
@@ -127,6 +129,7 @@ class Detector2DNode(Node):
       self._paused = False
 
   def _on_image(self, msg: Image) -> None:
+    """Rate-limit inference, pause during closing/lift, and publish highest-scoring ROI box."""
     if not self._classes or self._paused or not self._ready:
       return
     now_s = time.monotonic()

@@ -82,6 +82,7 @@ def format_metrics_summary(data: dict) -> str:
 
 
 def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, float, float]:
+  """Convert unit quaternion (x, y, z, w) to intrinsic ZYX Euler angles (roll, pitch, yaw)."""
   sinr = 2.0 * (qw * qx + qy * qz)
   cosr = 1.0 - 2.0 * (qx * qx + qy * qy)
   roll = math.atan2(sinr, cosr)
@@ -94,6 +95,8 @@ def _quat_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float, flo
 
 
 class M3ProCliNode(Node):
+  """Transient ROS 2 inspection/dispatch node queried by m3pro_ctl subcommands."""
+
   def __init__(self) -> None:
     super().__init__("m3pro_ctl_cli")
     self.joints: Optional[JointState] = None

@@ -129,16 +129,19 @@ class MissionMetricsEngine:
 
   @staticmethod
   def binary_shannon_entropy(p: float) -> float:
+    """Return binary detection uncertainty H2(p) in bits."""
     if not math.isfinite(p) or p <= _ENTROPY_EPS or p >= 1.0 - _ENTROPY_EPS:
       return 0.0
     return -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
 
   @staticmethod
   def outcome_shannon_entropy(counts: tuple[int, int, int, int]) -> float:
+    """Return multi-class outcome Shannon entropy -sum(p_k log2 p_k) in bits."""
     tot = sum(max(0, int(c)) for c in counts)
     return 0.0 if tot <= 0 else -sum((c / tot) * math.log2(c / tot) for c in counts if c > 0)
 
   def on_power_sample(self, rail_v: float, soc_a: float, load_a: float, now_s: float) -> None:
+    """Trapezoidally integrate rail power V * (I_soc + I_load) into cumulative Joules."""
     if not (math.isfinite(rail_v) and math.isfinite(soc_a) and math.isfinite(load_a)) or rail_v <= 0.0:
       return
     if self._start_s is None:
@@ -161,6 +164,7 @@ class MissionMetricsEngine:
     self._spread_mm_sum += max(0.0, float(msg.get("spread_mm", 0.0)))
 
   def on_grasp_status(self, msg: dict, now_s: float) -> bool:
+    """Ingest grasp_status transition; returns True when a trace reaches a terminal outcome."""
     if self._start_s is None:
       self._start_s = now_s
     for col in self._collectors:
@@ -187,6 +191,7 @@ class MissionMetricsEngine:
     return False
 
   def snapshot(self, now_s: float) -> dict:
+    """Aggregate mission completion, attempts, planning quantiles, entropy, and energy."""
     picked, skipped, fault, estop = (self._outcomes[k] for k in _OUTCOME_KEYS)
     tot = picked + skipped + fault + estop
     elapsed_s = max(0.0, now_s - self._start_s) if self._start_s is not None else 0.0
@@ -299,6 +304,7 @@ class MetricsLoggerNode(Node):
       self.flush_now()
 
   def flush_now(self) -> dict:
+    """Serialize metrics snapshot, atomically overwrite single JSON file, and publish topic."""
     snap = self._engine.snapshot(time.monotonic())
     self._store.save(snap)
     self._pub.publish(String(data=json.dumps(snap)))

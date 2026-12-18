@@ -81,6 +81,7 @@ class McuBridgeNode(Node):
     self._batt_pub.publish(msg)
 
   def publish_status(self) -> None:
+    """Broadcast bridge readiness once local micro_ros_agent subscribes to arm and cmd_vel."""
     arm6_subs = int(self._arm6_pub.get_subscription_count())
     vel_subs = int(self._vel_pub.get_subscription_count())
     payload = {

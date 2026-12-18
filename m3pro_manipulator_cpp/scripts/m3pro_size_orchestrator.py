@@ -41,10 +41,12 @@ _QUAT_TWO, _SURVEY_GRACE_MUL, _ROUND_DIGITS, _XYZ_STRIDE = 2.0, 2.0, 4, 3
 
 
 def _wrap_pi(angle: float) -> float:
+  """Wrap planar angle into [-pi, pi)."""
   return (angle + math.pi) % (_QUAT_TWO * math.pi) - math.pi
 
 
 def _parse_json(raw: str) -> Optional[dict]:
+  """Parse a JSON object string, returning None on malformed payloads."""
   try:
     return json.loads(raw)
   except ValueError:
@@ -82,10 +84,12 @@ class SizeOrchestratorNode(Node):
       self._start_mission()
 
   def _new_catalog(self) -> SceneCatalog:
+    """Instantiate a new SE(2) SceneCatalog configured with YAML merge/confirm bounds."""
     return SceneCatalog(float(self._cfg["merge_radius_m"]), float(self._cfg["ema_alpha"]),
                         int(self._cfg["min_confirm_hits"]))
 
   def _start_mission(self) -> None:
+    """Reset world catalog, latch survey origin, and trigger SURVEY phase."""
     self._catalog = self._new_catalog()
     self._scheduler = SchedulerFactory.create(str(self._cfg["scheduler_type"]))
     self._origin, self._origin_latched = self._pose, self._has_odom
@@ -95,6 +99,7 @@ class SizeOrchestratorNode(Node):
     self._prompt_pub.publish(String(data="survey"))
 
   def _on_odom(self, msg: Odometry) -> None:
+    """Extract SE(2) planar pose (x, y, yaw) from nav_msgs/Odometry quaternion."""
     p, q = msg.pose.pose.position, msg.pose.pose.orientation
     yaw = math.atan2(_QUAT_TWO * (q.w * q.z + q.x * q.y), 1.0 - _QUAT_TWO * (q.y * q.y + q.z * q.z))
     self._pose, self._has_odom = (float(p.x), float(p.y), yaw), True
@@ -102,6 +107,7 @@ class SizeOrchestratorNode(Node):
       self._origin, self._origin_latched = self._pose, True
 
   def _on_prompt(self, msg: String) -> None:
+    """Handle external abort/stop and start/orchestrate triggers."""
     txt = msg.data.strip().lower()
     if txt == "survey" or txt.startswith(("pick_xy:", "place_xy:")):
       return
@@ -113,6 +119,7 @@ class SizeOrchestratorNode(Node):
       self._start_mission()
 
   def _on_clusters(self, msg: String) -> None:
+    """Ingest live 3D scene clusters during SURVEY/RESURVEY and rebuild priority heap."""
     data = _parse_json(msg.data) if self._phase in ("SURVEY", "RESURVEY") else None
     if data is None:
       return
@@ -121,6 +128,7 @@ class SizeOrchestratorNode(Node):
     self._survey_frames += 1
 
   def _on_grasp_status(self, msg: String) -> None:
+    """Track latest trace_id and supervisor state/outcome transitions from BlockGraspNode."""
     st = _parse_json(msg.data)
     if st is None:
       return
@@ -129,6 +137,7 @@ class SizeOrchestratorNode(Node):
     self._last_state = str(st.get("state", self._last_state))
 
   def _tick_survey(self, now: float) -> None:
+    """Wait for minimum frames/duration, rebuild queue, and transition to DISPATCH_PICK."""
     dur = float(self._cfg["survey_duration_sec"] if self._phase == "SURVEY" else self._cfg["resurvey_duration_sec"])
     elapsed = now - self._phase_t0
     if (elapsed >= dur and self._survey_frames >= int(self._cfg["survey_min_frames"])) or elapsed >= _SURVEY_GRACE_MUL * dur:
@@ -136,6 +145,7 @@ class SizeOrchestratorNode(Node):
       self._phase = "COMPLETED" if bool(self._cfg["survey_only"]) else "DISPATCH_PICK"
 
   def _tick_dispatch(self, now: float) -> None:
+    """Pop highest-priority graspable target, skip oversize items, and issue pick_xy."""
     while self._picked_count < int(self._cfg["max_objects"]):
       nxt = self._scheduler.pop_next()
       if nxt is None:
@@ -153,6 +163,7 @@ class SizeOrchestratorNode(Node):
     self._phase = "COMPLETED"
 
   def _handle_pick_fail(self, now: float, outcome: str, error: str) -> None:
+    """Retry bounded transient pick faults or mark resolved and return for resurvey."""
     oid = self._active_obj.obj_id
     retries = self._retries.get(oid, 0)
     if retries < int(self._cfg["max_retries_per_object"]) and error != "OVERSIZE" and outcome != "TIMEOUT":
@@ -166,9 +177,11 @@ class SizeOrchestratorNode(Node):
     self._begin_return(now)
 
   def _begin_return(self, now: float) -> None:
+    """Enter RETURN_SURVEY phase and latch start time."""
     self._phase, self._phase_t0, self._survey_frames = "RETURN_SURVEY", now, 0
 
   def _tick_wait_pick(self, now: float) -> None:
+    """Wait for active pick completion and dispatch flank slot place_xy on PICKED."""
     st, tid = self._last_status, int(self._last_status.get("trace_id", 0))
     if tid > self._wait_min_trace and not bool(st.get("place_only", False)):
       out, err = str(st.get("outcome", "")), str(st.get("error", ""))
@@ -191,6 +204,7 @@ class SizeOrchestratorNode(Node):
       self._handle_pick_fail(now, "TIMEOUT", "PICK_TIMEOUT")
 
   def _tick_wait_place(self, now: float) -> None:
+    """Mark target PICKED after placement completes and transition to return/resurvey."""
     st, tid = self._last_status, int(self._last_status.get("trace_id", 0))
     done = tid > self._wait_min_trace and bool(st.get("place_only", False)) and str(st.get("state", "")) in _PLACE_DONE_STATES
     if done or (now - self._phase_t0 > float(self._cfg["place_timeout_sec"])):
@@ -205,6 +219,7 @@ class SizeOrchestratorNode(Node):
         self._begin_return(now)
 
   def _tick_return(self, now: float) -> None:
+    """Holonomically return base to survey origin pose before RESURVEY or completion."""
     if self._last_state not in _TERMINAL_STATES:
       return
     ex, ey = self._origin[0] - self._pose[0], self._origin[1] - self._pose[1]
@@ -227,6 +242,7 @@ class SizeOrchestratorNode(Node):
     self._cmd_pub.publish(tw)
 
   def _on_tick(self) -> None:
+    """Periodic mission state-machine step and status JSON publisher."""
     now = time.monotonic()
     fn = {"SURVEY": self._tick_survey, "RESURVEY": self._tick_survey, "DISPATCH_PICK": self._tick_dispatch,
           "WAIT_PICK": self._tick_wait_pick, "WAIT_PLACE": self._tick_wait_place, "RETURN_SURVEY": self._tick_return}.get(self._phase)
@@ -242,6 +258,7 @@ class SizeOrchestratorNode(Node):
 
 
 def main(args=None) -> int:
+  """Launch the M3 Pro size-ordered autonomous mission orchestrator node."""
   rclpy.init(args=args)
   node = SizeOrchestratorNode()
   try:

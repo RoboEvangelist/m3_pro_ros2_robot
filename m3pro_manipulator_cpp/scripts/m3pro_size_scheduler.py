@@ -37,9 +37,11 @@ class SceneObject3D:
 
   @property
   def min_grip_span_m(self) -> float:
+    """Return the narrower horizontal footprint dimension (m) constraining jaw opening."""
     return min(max(0.0, self.length_m), max(0.0, self.width_m))
 
   def to_summary(self, score: float) -> dict:
+    """Serialize rounded geometry and priority score for status JSON telemetry."""
     p, s = _ROUND_POS_DIGITS, _ROUND_SCORE_DIGITS
     return {"id": self.obj_id, "status": self.status, "hits": self.hits, "x": round(self.x_m, p),
             "y": round(self.y_m, p), "z": round(self.z_m, p), "len": round(self.length_m, p),
@@ -77,6 +79,7 @@ class SizeMetricFactory:
 
   @classmethod
   def create(cls, name: str, min_height_m: float = _DEFAULT_MIN_HEIGHT_M) -> ISizeMetric:
+    """Construct a validated ISizeMetric backend by name."""
     key = str(name).strip().lower()
     if key not in cls._BUILDERS:
       raise ValueError(f"Unknown size metric '{name}'")
@@ -112,6 +115,7 @@ class SizeMaxHeapScheduler(ITargetScheduler):
   @property
   def name(self) -> str: return "priority_queue"
   def rebuild(self, objects: list[SceneObject3D], metric: ISizeMetric, ref_xy: tuple[float, float] = (0.0, 0.0)) -> None:
+    """Populate min-heap using (-size_score, radial_dist, obj_id) for biggest-first extraction."""
     for d_attr in (self._heap, self._by_id, self._scores, self._dists): d_attr.clear()
     for obj in objects:
       if obj.status != "PENDING" or obj.obj_id in self._resolved: continue
@@ -121,20 +125,25 @@ class SizeMaxHeapScheduler(ITargetScheduler):
       heapq.heappush(self._heap, (-s, d, obj.obj_id))
 
   def _clean_top(self) -> None:
+    """Lazily discard resolved or stale heap top entries."""
     while self._heap and (self._heap[0][2] in self._resolved or self._heap[0][2] not in self._by_id):
       heapq.heappop(self._heap)
 
   def peek_next(self) -> Optional[SceneObject3D]:
+    """Inspect highest-priority unresolved target without removing it from the heap."""
     self._clean_top()
     return self._by_id[self._heap[0][2]] if self._heap else None
   def pop_next(self) -> Optional[SceneObject3D]:
+    """Pop and return highest-priority unresolved target, or None if exhausted."""
     self._clean_top()
     return self._by_id.get(heapq.heappop(self._heap)[2]) if self._heap else None
   def mark_resolved(self, obj_id: int, outcome: str) -> None:
+    """Mark target resolved (PICKED, SKIPPED, ESTOP, etc.) and remove from active map."""
     self._resolved[obj_id] = str(outcome)
     obj = self._by_id.pop(obj_id, None)
     if obj is not None: obj.status = str(outcome)
   def ordered_pending(self) -> list[dict]:
+    """Return sorted summary list of remaining pending objects from largest to smallest."""
     items = [o for oid, o in self._by_id.items() if oid not in self._resolved and o.status == "PENDING"]
     items.sort(key=lambda o: (-self._scores[o.obj_id], self._dists[o.obj_id], o.obj_id))
     return [o.to_summary(self._scores[o.obj_id]) for o in items]
@@ -147,6 +156,7 @@ class SchedulerFactory:
 
   @classmethod
   def create(cls, kind: str) -> ITargetScheduler:
+    """Instantiate a registered scheduler backend by name."""
     key = str(kind).strip().lower()
     if key not in cls._BUILDERS:
       raise ValueError(f"Unknown scheduler kind '{kind}'")
@@ -183,11 +193,13 @@ class SceneCatalog:
     self._exclusions.append((float(wx), float(wy), max(_MIN_MERGE_RADIUS_M, float(radius_m))))
 
   def _find_match(self, wx: float, wy: float) -> Optional[SceneObject3D]:
+    """Associate world (wx, wy) observation with nearest active track within merge_radius_m."""
     cands = [(math.hypot(o.x_m - wx, o.y_m - wy), o) for o in self._objects if o.status != "PICKED"]
     in_gate = [pair for pair in cands if pair[0] <= self._merge_r]
     return min(in_gate, key=lambda pair: pair[0])[1] if in_gate else None
 
   def _blend(self, m: SceneObject3D, wx: float, wy: float, c: dict, ryaw: float) -> None:
+    """Update tracked centroid, dimensions, yaw, and confidence via exponential moving average."""
     a, b = self._alpha, 1.0 - self._alpha
     for attr, val in (
         ("x_m", wx), ("y_m", wy), ("z_m", float(c.get("z", 0.0))), ("length_m", float(c.get("len", 0.0))),

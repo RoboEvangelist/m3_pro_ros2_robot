@@ -33,10 +33,10 @@ export M3PRO_ROBOT_SSH="<robot_user>@<robot_host>"
 
 bash scripts/ws_tool.sh check     # Inspect running ROS processes/nodes first
 bash scripts/ws_tool.sh build     # Release build with PCH (arm_msgs + m3pro_manipulator_cpp)
-bash scripts/ws_tool.sh test      # Run all 18 C++ & Python unit suites (ROS_DOMAIN_ID=98)
+bash scripts/ws_tool.sh test      # Run all C++ & Python unit and integration test suites (ROS_DOMAIN_ID=98)
 bash scripts/ws_tool.sh coverage  # Debug build + gcov line coverage report
 
-# Dry-run 4-object scene survey & biggest-first priority queue check (no hardware motion):
+# Dry-run multi-object scene survey & biggest-first priority queue check (no hardware motion):
 ros2 launch m3pro_manipulator_cpp m3pro_autonomous_grasp.launch.py dry_run:=true enable_orchestrator:=true
 ros2 topic echo --once --full-length /m3pro/orchestrator_status
 

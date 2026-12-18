@@ -8,9 +8,9 @@ edits on the Jetson robot.
 ## Key Capabilities
 - **Real-time Arm & Gripper Feedback (`arm_feedback_node`)**: Zero-allocation
   C++20 KDL forward kinematics + slew-rate/hardware observer publishing
-  `/joint_states` (16 URDF joints), `/m3pro/ee_pose`, `/m3pro/gripper_state`,
-  TF (`base_footprint` -> `base_link` -> `camera_color_optical_frame`,
-  `Gripping_tcp`), and `/diagnostics`.
+  `/joint_states` (all URDF arm, gripper mimic, and static joints),
+  `/m3pro/ee_pose`, `/m3pro/gripper_state`, TF (`base_footprint` -> `base_link` ->
+  `camera_color_optical_frame`, `Gripping_tcp`), and `/diagnostics`.
 - **Calibrated RGB-D 3D Block Measurement (`block_grasp_node`)**: Pre-allocated
   HSV detector + unaligned pinhole depth deprojection, MAD outlier gate, and
   2D PCA yaw/dimension estimation publishing `/m3pro/block_pose` and
@@ -25,7 +25,8 @@ edits on the Jetson robot.
   `footprint_area`, `max_span`) and `ITargetScheduler` (`SizeMaxHeapScheduler`
   `heapq` Max-Heap priority queue picking strictly **biggest to smallest**),
   pre-skipping oversize objects (`> max_graspable_width_m`), placing picks into
-  4 collision-checked flank slots (`place_slots_flat_m`), and returning via `/odom`.
+  configured collision-checked flank placement slots (`place_slots_flat_m`),
+  and returning via `/odom` up to the configured `max_objects` budget.
 - **Swappable Perception & Live Metrics**: Supports `detector_backend`
   (`yoloworld`, `rtdetr`, `yolo`, `hsv`), `pointcloud_backend` (`grid_euclidean`,
   `euclidean_3d`), foreground-prioritized `m3pro_cloud_relay.py`, and single-file
@@ -66,7 +67,7 @@ export M3PRO_ROBOT_SSH="<robot_user>@<robot_host>"
 bash scripts/ws_tool.sh check
 
 # 1) Multi-object dry-run survey & biggest-first queue verification (no motion):
-ros2 launch m3pro_manipulator_cpp m3pro_autonomous_grasp.launch.py dry_run:=true enable_orchestrator:=true size_metric:=bbox_volume max_objects:=4
+ros2 launch m3pro_manipulator_cpp m3pro_autonomous_grasp.launch.py dry_run:=true enable_orchestrator:=true size_metric:=bbox_volume
 ros2 topic echo --once --full-length /m3pro/orchestrator_status
 
 # 2) Live size-ordered multi-object pickup (biggest -> smallest):
@@ -92,10 +93,10 @@ Tune thresholds, kinematics, size metrics, and placement slots without recompila
 `config/manipulator_config.yaml` and `config/ros_params.yaml`.
 
 ## Safety Gates & Hardware Assumptions
-- **Aperture & multi-angle wrist-roll**: Rejects targets with `min(length, width) > max_graspable_width_m` (`0.060 m`, `kObjectTooWide`) and sweeps `{0, +90, +45, -45}` deg wrist roll around `arm5_Joint`, retrying orthogonal angles on stall (`max_grasp_angle_retries`).
+- **Aperture & multi-angle wrist-roll**: Rejects targets with `min(length, width) > gripper.max_graspable_width_m` (`kObjectTooWide`) and sweeps candidate orthogonal and diagonal wrist-roll angles around `arm5_Joint`, retrying alternate angles on stall (`supervisor.max_grasp_angle_retries`).
 - **Close termination & controlled lower**: Current stall (`kStallBackoff`), stale telemetry (`kTelemetryStale`), or close timeout inhibit lifting and open at floor grasp pose (`RELEASE_ABANDON -> RELEASE_RETRACT -> ABANDONED`). Lift verification failure (`kVerifyFailed`) lowers gently with closed jaws (`LOWER_ABANDON`) before releasing.
-- **Cooldown, elevated hold, & ESTOP inhibit**: Abandoned targets enter a 15 s spatial cooldown (`abandoned_cooldown_ms`, `abandoned_cooldown_radius_m`), prolonged lifted holds auto-lower after `max_elevated_hold_ms` (`15 s`), and `/corner_xy` auto-start is inhibited after `abort` until a new `/grasp_prompt` is received.
-- **Physical provenance (ASSUMPTION / TO VERIFY)**: `m3pro_power_monitor` estimates external servo load from shared INA3221 rail voltage sag rather than isolated jaw torque (`require_fresh_telemetry: false` by default). Post-lift optical verification keeps `verify_enabled: false` until live lifted `PointCloud2` density (`p_cam.z ~ 0.10 m`) is calibrated on hardware.
+- **Cooldown, elevated hold, & ESTOP inhibit**: Abandoned targets enter a spatial cooldown (`abandoned_cooldown_ms`, `abandoned_cooldown_radius_m`), prolonged lifted holds auto-lower after `max_elevated_hold_ms`, and `/corner_xy` auto-start is inhibited after `abort` until a new `/grasp_prompt` is received.
+- **Physical provenance (ASSUMPTION / TO VERIFY)**: `m3pro_power_monitor` estimates external servo load from shared INA3221 rail voltage sag rather than isolated jaw torque (`compliant_gripper.require_fresh_telemetry` default `false`). Post-lift optical verification keeps `gripper.verify_enabled` at its YAML default until live lifted `PointCloud2` density is calibrated on hardware.
 
 ## ROS 2 Interfaces
 - **Subscribed**: `/camera/color/camera_info`, `/camera/depth/camera_info`,

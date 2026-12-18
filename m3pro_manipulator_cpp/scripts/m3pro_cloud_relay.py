@@ -35,12 +35,14 @@ MIN_ROI_CAP_POINTS = 16
 
 
 def _read_f32_col(rows: np.ndarray, off: int) -> np.ndarray:
+  """Read one little-endian float32 coordinate column via zero-copy view when 4B-aligned."""
   if rows.shape[1] % 4 == 0 and off % 4 == 0 and rows.flags["C_CONTIGUOUS"]:
     return rows.view("<f4")[:, off // 4]
   return np.ascontiguousarray(rows[:, off:off + 4]).view("<f4").ravel()
 
 
 def _cap_rows(arr: np.ndarray, cap: int) -> np.ndarray:
+  """Uniformly subsample array rows down to at most cap elements."""
   if cap <= 0:
     return arr[:0]
   if arr.shape[0] <= cap:
@@ -51,6 +53,7 @@ def _cap_rows(arr: np.ndarray, cap: int) -> np.ndarray:
 def _prioritize_above_floor(
     valid_rows: np.ndarray, x_off: int, y_off: int, z_off: int, cap: int,
 ) -> np.ndarray:
+  """Reserve the configured foreground share of point budget for points elevated above a 2-pass LSTSQ floor plane."""
   if cap <= 0 or valid_rows.shape[0] <= cap:
     return _cap_rows(valid_rows, cap)
   x, y, z = _read_f32_col(valid_rows, x_off), _read_f32_col(valid_rows, y_off), _read_f32_col(valid_rows, z_off)
@@ -72,6 +75,7 @@ def _decimate_no_roi(
     rows: np.ndarray, x_off: int, y_off: int, z_off: int, step: int,
     min_z: float, near_z_lim: float, max_z: float, max_abs_x: float, cap: int,
 ) -> np.ndarray:
+  """Retain dense foreground-prioritized near points and strided far workspace coverage."""
   near_sub = rows[::max(1, step // 3)]
   nx, ny, nz = _read_f32_col(near_sub, x_off), _read_f32_col(near_sub, y_off), _read_f32_col(near_sub, z_off)
   near_mask = (np.isfinite(nx) & np.isfinite(ny) & np.isfinite(nz) &
@@ -91,6 +95,7 @@ def _decimate_with_roi(
     roi_xyxy: tuple[int, int, int, int], intrinsics: tuple[float, float, float, float],
     roi_margin_px: float,
 ) -> np.ndarray:
+  """Project 2D ROI frustum to retain 1:1 target object points plus strided scene context."""
   x, y, z = _read_f32_col(rows, x_off), _read_f32_col(rows, y_off), _read_f32_col(rows, z_off)
   ws_mask = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
              (z >= min_z) & (z <= max_z) & (np.abs(x) <= max_abs_x))
