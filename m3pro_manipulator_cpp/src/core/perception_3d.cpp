@@ -299,6 +299,7 @@ bool DepthPoseEstimator3D::summarize_cluster_3d(
   out.yaw_base_rad = final_yaw_rad;
   out.length_m = final_len_m;
   out.width_m = final_wid_m;
+  out.height_m = std::max(0.0, top_z - z_floor_m);
   out.top_z_base_m = top_z;
   out.valid_depth_points = static_cast<uint32_t>(pts_base.size());
   return true;

@@ -27,7 +27,7 @@ bool GraspSupervisor::collect_consistent_sample(
 
   avg_out = sample_buf_[sample_buf_.size() - 1];
   Eigen::Vector3d c_base = Eigen::Vector3d::Zero(), c_cam = Eigen::Vector3d::Zero();
-  double sin2 = 0.0, cos2 = 0.0, len = 0.0, wid = 0.0, top_z = 0.0;
+  double sin2 = 0.0, cos2 = 0.0, len = 0.0, wid = 0.0, hgt = 0.0, top_z = 0.0;
   const double inv_n = 1.0 / static_cast<double>(sample_buf_.size());
   // Circular mean via double-angle (2 * yaw) avoids +/-90 deg discontinuity on symmetric blocks.
   for (std::size_t i = 0; i < sample_buf_.size(); ++i) {
@@ -35,15 +35,15 @@ bool GraspSupervisor::collect_consistent_sample(
     c_cam += sample_buf_[i].centroid_cam;
     sin2 += std::sin(2.0 * sample_buf_[i].yaw_base_rad);
     cos2 += std::cos(2.0 * sample_buf_[i].yaw_base_rad);
-    len += sample_buf_[i].length_m;
-    wid += sample_buf_[i].width_m;
-    top_z += sample_buf_[i].top_z_base_m;
+    len += sample_buf_[i].length_m; wid += sample_buf_[i].width_m;
+    hgt += sample_buf_[i].height_m; top_z += sample_buf_[i].top_z_base_m;
   }
   avg_out.centroid_base = c_base * inv_n; avg_out.centroid_cam = c_cam * inv_n;
   avg_out.euclidean_distance_m = avg_out.centroid_cam.norm();
   avg_out.horizontal_range_m = std::hypot(avg_out.centroid_base.x(), avg_out.centroid_base.y());
   avg_out.yaw_base_rad = wrap_angle_half_pi(0.5 * std::atan2(sin2, cos2));
-  avg_out.length_m = len * inv_n; avg_out.width_m = wid * inv_n; avg_out.top_z_base_m = top_z * inv_n;
+  avg_out.length_m = len * inv_n; avg_out.width_m = wid * inv_n;
+  avg_out.height_m = hgt * inv_n; avg_out.top_z_base_m = top_z * inv_n;
   double spread_sum = 0.0;
   for (std::size_t i = 0; i < sample_buf_.size(); ++i) spread_sum += (sample_buf_[i].centroid_base - avg_out.centroid_base).norm();
   last_spread_mm_ = spread_sum * inv_n * kMToMm;

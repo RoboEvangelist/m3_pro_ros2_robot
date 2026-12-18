@@ -95,6 +95,7 @@ void GraspSupervisor::start_grasp(const ColorId target_color, const uint64_t now
   trace_seq_ = 0;
   target_color_ = target_color;
   place_only_ = false;
+  has_custom_place_target_ = false;
   last_error_ = StatusCode::kOk;
   approach_retries_ = 0;
   effective_grasp_width_m_ = 0.035;
@@ -130,6 +131,7 @@ bool GraspSupervisor::start_place_only(const uint64_t now_ns) noexcept {
   trace_seq_ = 0;
   last_error_ = StatusCode::kOk;
   place_only_ = true;
+  has_custom_place_target_ = false;
   last_tick_ns_ = now_ns;
   emit_trace(now_ns, StageId::kHoldLifted, StatusCode::kOk);
   enter_state(GraspSupervisorState::kHoldLifted, now_ns);
@@ -168,30 +170,6 @@ void GraspSupervisor::step_arm_phase(
   } else if (static_cast<int64_t>(state_elapsed_ms) > cfg_.arm_step_timeout_ms) {
     fail(StatusCode::kTimeout, now_ns);
   }
-}
-
-void GraspSupervisor::tick_hold_lifted(
-    const uint64_t now_ns, const uint64_t state_elapsed_ms,
-    const ArmConfigurationSnapshot& arm_snapshot) noexcept {
-  constexpr double kMinBearingDenomM = 0.05;
-  const CalibrationConfig& calib = kin_->calibration();
-  const int64_t hold_ms = place_only_ ? 0LL : calib.supervisor.place_hold_ms;
-  if (static_cast<int64_t>(state_elapsed_ms) < hold_ms) {
-    return;
-  }
-  if (place_only_) {
-    active_grip_hold_deg_ =
-        std::clamp(arm_snapshot.gripper.wire_deg, calib.gripper.min_deg, calib.gripper.max_deg);
-  }
-  const Eigen::Vector3d& tgt = calib.supervisor.place_target_base_m;
-  const double place_yaw = std::atan2(tgt.y(), std::max(kMinBearingDenomM, tgt.x()));
-  if (!ik_solver_->plan_safe_grasp(
-          arm_snapshot.kin_deg, tgt, place_yaw, active_grip_hold_deg_, active_grip_hold_deg_,
-          pregrasp_ik_, grasp_ik_)) {
-    fail(StatusCode::kUnreachable, now_ns);
-    return;
-  }
-  enter_state(GraspSupervisorState::kPlacePregrasp, now_ns);
 }
 
 void GraspSupervisor::tick(

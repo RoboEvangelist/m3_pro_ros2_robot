@@ -172,6 +172,7 @@ struct BlockMeasurement3D {
   uint32_t valid_depth_points{0};
   uint64_t stamp_ns{0};
   bool human_part_suspected{false};
+  double height_m{0.0};
 };
 
 struct Twist2D {

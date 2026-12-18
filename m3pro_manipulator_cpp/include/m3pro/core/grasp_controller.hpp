@@ -165,6 +165,7 @@ class GraspSupervisor {
 
   void start_grasp(const ColorId target_color, const uint64_t now_ns) noexcept;
   bool start_place_only(const uint64_t now_ns) noexcept;
+  bool start_place_at(const Eigen::Vector3d& target_base_m, const uint64_t now_ns) noexcept;
   void abort(uint64_t now_ns, StatusCode reason = StatusCode::kAborted) noexcept;
   void on_load_current_amps(const double amps, const uint64_t now_ns) noexcept;
   void on_rail_power_sample(
@@ -294,6 +295,8 @@ class GraspSupervisor {
   bool arm_command_sent_{false};
   bool approach_observe_sent_{false};
   bool place_only_{false};
+  bool has_custom_place_target_{false};
+  Eigen::Vector3d custom_place_target_base_m_{Eigen::Vector3d::Zero()};
   double adaptive_close_deg_{142.0};
   double active_grip_hold_deg_{142.0};
   double effective_grasp_width_m_{0.035};

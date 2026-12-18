@@ -187,6 +187,48 @@ bool GraspIkSolver::plan_safe_grasp_for_shape(
   return false;
 }
 
+bool GraspSupervisor::start_place_at(
+    const Eigen::Vector3d& target_base_m, const uint64_t now_ns) noexcept {
+  if (!target_base_m.allFinite() || !start_place_only(now_ns)) {
+    return false;
+  }
+  custom_place_target_base_m_ = target_base_m;
+  has_custom_place_target_ = true;
+  return true;
+}
+
+void GraspSupervisor::tick_hold_lifted(
+    const uint64_t now_ns, const uint64_t state_elapsed_ms,
+    const ArmConfigurationSnapshot& arm_snapshot) noexcept {
+  constexpr double kMinBearingDenomM = 0.05;
+  const CalibrationConfig& calib = kin_->calibration();
+  const int64_t hold_ms = place_only_ ? 0LL : calib.supervisor.place_hold_ms;
+  if (static_cast<int64_t>(state_elapsed_ms) < hold_ms) {
+    return;
+  }
+  if (place_only_) {
+    active_grip_hold_deg_ =
+        std::clamp(arm_snapshot.gripper.wire_deg, calib.gripper.min_deg, calib.gripper.max_deg);
+  }
+  const Eigen::Vector3d& def_tgt = calib.supervisor.place_target_base_m;
+  const Eigen::Vector3d& tgt = has_custom_place_target_ ? custom_place_target_base_m_ : def_tgt;
+  const double place_yaw = std::atan2(tgt.y(), std::max(kMinBearingDenomM, tgt.x()));
+  bool ok = ik_solver_->plan_safe_grasp(
+      arm_snapshot.kin_deg, tgt, place_yaw, active_grip_hold_deg_, active_grip_hold_deg_,
+      pregrasp_ik_, grasp_ik_);
+  if (!ok && has_custom_place_target_) {
+    const double def_yaw = std::atan2(def_tgt.y(), std::max(kMinBearingDenomM, def_tgt.x()));
+    ok = ik_solver_->plan_safe_grasp(
+        arm_snapshot.kin_deg, def_tgt, def_yaw, active_grip_hold_deg_, active_grip_hold_deg_,
+        pregrasp_ik_, grasp_ik_);
+  }
+  if (!ok) {
+    fail(StatusCode::kUnreachable, now_ns);
+    return;
+  }
+  enter_state(GraspSupervisorState::kPlacePregrasp, now_ns);
+}
+
 void GraspSupervisor::record_target_cooldown(const uint64_t now_ns) noexcept {
   if (kin_ == nullptr || !kin_->initialized() || !locked_target_.valid) return;
   const int64_t cd_ms = kin_->calibration().supervisor.abandoned_cooldown_ms;

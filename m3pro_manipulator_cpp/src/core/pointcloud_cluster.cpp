@@ -106,6 +106,7 @@ void PointCloudClusterDetector3D::summarize_labeled_clusters(
       continue;
     }
     const double height_above_floor = cand.top_z_base_m - z_floor;
+    cand.height_m = height_above_floor;
     if (height_above_floor < pc.min_object_height_m || height_above_floor > pc.max_object_height_m ||
         std::max(cand.length_m, cand.width_m) > pc.max_cluster_extent_m) {
       continue;
